@@ -4,7 +4,7 @@ status: passed
 created: 2026-12-30
 updated: 2026-12-30
 coverage: 11/11
-summary: alith_opus_loudness 三模式 + ceiling/no-clip/analyze + wav2bin 纯转换回归
+summary: alith_loudness 三模式 + ceiling/no-clip/analyze + wav2bin 纯转换回归
 ---
 
 # 响度工具验收 — 测试结果
@@ -30,9 +30,9 @@ $ alith_opus_wav2bin -i MCU/Prompt -o /tmp/x --gain 1
 **3 `--gain 1` 字节还原**
 
 ```
-$ alith_opus_loudness -i MCU/TTS -o /tmp/l1/TTS --gain 1
+$ alith_loudness -i MCU/TTS -o /tmp/l1/TTS --gain 1
 done: 52 ok, 0 failed | ceiling-limited 0 | clipped 0
-$ alith_opus_loudness -i MCU/Prompt -o /tmp/l1/Prompt --gain 1
+$ alith_loudness -i MCU/Prompt -o /tmp/l1/Prompt --gain 1
 done: 22 ok, 0 failed | ceiling-limited 0 | clipped 0
 wav→wav 逐字节比对: 41/41 完全一致
 ```
@@ -48,25 +48,25 @@ Hope/tts_battery_low.wav       →  lufs -22.61   （ffmpeg ebur128 -22.6）
 **5 TTS 落点（Integrated LUFS -20）**
 
 ```
-$ alith_opus_loudness -i MCU/TTS/Adam -o /tmp/l2/Adam --target-lufs -20 --peak-ceiling -1
+$ alith_loudness -i MCU/TTS/Adam -o /tmp/l2/Adam --target-lufs -20 --peak-ceiling -1
 done: 13 ok, 0 failed | landed -20.28 .. -20.00 (spread 0.28) | ceiling-limited 1 | clipped 0
-$ alith_opus_loudness -i /tmp/l2/Adam --analyze
+$ alith_loudness -i /tmp/l2/Adam --analyze
 lufs -20.28 .. -20.00
 ```
 
 **6 Prompt 落点（K 加权门限 RMS -20.5）**
 
 ```
-$ alith_opus_loudness -i MCU/Prompt -o /tmp/l2/Prompt --target-krms -20.5 --peak-ceiling -1
+$ alith_loudness -i MCU/Prompt -o /tmp/l2/Prompt --target-krms -20.5 --peak-ceiling -1
 done: 22 ok, 0 failed | landed -20.50 .. -20.50 (spread 0.00) | ceiling-limited 0 | clipped 0
 ```
 
 **7 <400 ms 用 LUFS 报错**
 
 ```
-$ alith_opus_loudness -i MCU/Prompt/pmt_touch_event.wav -o /tmp/l3 --target-lufs -20
+$ alith_loudness -i MCU/Prompt/pmt_touch_event.wav -o /tmp/l3 --target-lufs -20
 ERROR: pmt_touch_event.wav: shorter than 400 ms — integrated LUFS is undefined; use --target-krms
-$ alith_opus_loudness -i MCU/Prompt/pmt_touch_event.wav -o /tmp/l3 --target-krms -20.5
+$ alith_loudness -i MCU/Prompt/pmt_touch_event.wav -o /tmp/l3 --target-krms -20.5
 pmt_touch_event.wav -> pmt_touch_event  32640 B  0.34s 48000Hz/1ch  peak -23.68  krms -31.89  lufs n/a  crest 8.21  gain +11.39  clip 0
 ```
 
@@ -81,7 +81,7 @@ no-clip exit=1        （无输出文件）
 **9 `--analyze` 不落盘 / 模式互斥**
 
 ```
-$ alith_opus_loudness -i MCU/Prompt -o /tmp/l5 --analyze --target-krms -20.5
+$ alith_loudness -i MCU/Prompt -o /tmp/l5 --analyze --target-krms -20.5
 done: 22 ok, 0 failed | ceiling-limited 0 | clipped 0
 $ ls /tmp/l5 → No such file or directory
 
@@ -102,7 +102,7 @@ st.wav (立体声 48k 正弦)     → 48000,2     gain +4.00
 **11 两步链路**
 
 ```
-$ alith_opus_loudness -i MCU/Prompt -o /tmp/p1 --target-krms -20.5 --peak-ceiling -1
+$ alith_loudness -i MCU/Prompt -o /tmp/p1 --target-krms -20.5 --peak-ceiling -1
 done: 22 ok, 0 failed | landed -20.50 .. -20.50 (spread 0.00) | ceiling-limited 0 | clipped 0
 $ alith_opus_wav2bin -i /tmp/p1 -o /tmp/p2 --header 0xae86 --header-threshold 1800
 done: 22 ok, 0 failed

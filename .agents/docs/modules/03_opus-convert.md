@@ -12,7 +12,7 @@ updated: 2026-12-30
 
 Clover 提示音的三个命令行工具，客户可脱离 ffmpeg / opus 工具链独立使用：
 
-- `alith_opus_loudness`：**只调响度**，不转格式。任意音频 → 同采样率/声道/位深的 PCM16 WAV
+- `alith_loudness`：**只调响度**，不转格式。任意音频 → 同采样率/声道/位深的 PCM16 WAV
 - `alith_opus_wav2bin`：**只做转换**。任意音频 → MCU 可播的提示音 `.bin`（帧契约 + 传输头 + `.h` 数组）
 - `alith_opus_bin2wav`：`.bin` → 16 kHz 单声道 WAV，用于交叉验证编码效果
 
@@ -37,7 +37,7 @@ Clover 提示音的三个命令行工具，客户可脱离 ffmpeg / opus 工具�
 
 ## 数据流
 
-**alith_opus_loudness（只调响度）**
+**alith_loudness（只调响度）**
 
 1. 输入：文件或目录递归（后缀白名单，大小写不敏感），输出目录镜像输入结构
 2. `audio_decode(path, 0)` 解码为 f32，**保留源采样率与声道数**

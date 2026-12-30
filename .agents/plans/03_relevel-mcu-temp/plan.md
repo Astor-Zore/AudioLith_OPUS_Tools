@@ -11,7 +11,7 @@ summary: 四个音色 tts 目标 -19 dBFS、pmt 目标 -20.5 dBFS，输出到 MC
 
 ## 作废说明
 
-已被 `plans/04_split-loudness-tool` 取代：响度均衡拆出为 `alith_opus_loudness`，
+已被 `plans/04_split-loudness-tool` 取代：响度均衡拆出为 `alith_loudness`，
 测量口径从「16k 门限 RMS」改为「tts Integrated LUFS / pmt K 加权门限 RMS」，
 且 `MCU/Temp` 下的旧输出已按用户要求清空，源目录重组为 `MCU/TTS` + `MCU/Prompt`。
 

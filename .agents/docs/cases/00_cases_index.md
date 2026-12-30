@@ -8,4 +8,4 @@
 |---|------|------|------|-----------|------|
 | 01 | [header 默认关 + 幅值控制验收](01_header-gain-acceptance/test_result.md) | passed | 2026-12-30 | 10/10 | plan 01 的验收：默认不加头、旧行为逐字节回归、bin2wav 自动判定、target-rms/ceiling/削波/analyze |
 | 02 | [--wav 只调增益验收](02_gain-only-wav/test_result.md) | passed | 2026-12-30 | 7/7 | wav2bin --wav：保采样率/声道/位深，只施加增益，不产 opus |
-| 03 | [响度工具验收](03_loudness-tool/test_result.md) | passed | 2026-12-30 | 11/11 | alith_opus_loudness 三模式 + ceiling/no-clip/analyze + wav2bin 纯转换回归 |
+| 03 | [响度工具验收](03_loudness-tool/test_result.md) | passed | 2026-12-30 | 11/11 | alith_loudness 三模式 + ceiling/no-clip/analyze + wav2bin 纯转换回归 |

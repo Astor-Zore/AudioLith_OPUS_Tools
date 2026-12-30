@@ -1,5 +1,5 @@
 /*
- * loudness_main.c — alith_opus_loudness
+ * loudness_main.c — alith_loudness
  *
  * Loudness leveling only: no container/format conversion, no opus.  Reads
  * any audio miniaudio can decode, measures it (BS.1770 K-weighting), applies
@@ -43,7 +43,7 @@ typedef struct {
 static void usage(const char *a0)
 {
 	fprintf(stderr,
-		"alith_opus_loudness — loudness leveling (no format conversion)\n"
+		"alith_loudness — loudness leveling (no format conversion)\n"
 		"\n"
 		"USAGE:\n"
 		"  %s -i <file|dir> -o <out_dir> <mode> [options]\n"

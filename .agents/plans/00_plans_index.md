@@ -10,4 +10,4 @@
 | 01 | [提示音工具：header 改默认关 + 幅值控制与批量音量统一](01_header-flag-and-gain/plan.md) | shipped | finalized | 2026-12-30 | wav2bin 传输头改为默认不加、显式 --header 才加；bin2wav 自动判定头长度；新增 --gain/--target-rms/--peak-ceiling 与削波检测、每文件 peak/rms/crest 报表 |
 | 02 | [只调增益不改格式（--wav 模式）](02_gain-only-wav/plan.md) | shipped | finalized | 2026-12-30 | wav2bin 增加 --wav：保留源采样率/声道/位深，只施加 gain/target-rms，输出 WAV（PCM16），不编码 opus |
 | 03 | [MCU/Temp 重新定电平交付](03_relevel-mcu-temp/plan.md) | dropped | finalized | 2026-12-30 | 四个音色 tts 目标 -19 dBFS、pmt 目标 -20.5 dBFS，输出到 MCU/Temp，带 AE86 头 |
-| 04 | [响度均衡拆成独立工具 alith_opus_loudness](04_split-loudness-tool/plan.md) | shipped | finalized | 2026-12-30 | wav2bin 只做转换；新增 alith_opus_loudness：--gain / --target-krms / --target-lufs，输出同格式 WAV |
+| 04 | [响度均衡拆成独立工具 alith_loudness](04_split-loudness-tool/plan.md) | shipped | finalized | 2026-12-30 | wav2bin 只做转换；新增 alith_loudness：--gain / --target-krms / --target-lufs，输出同格式 WAV |

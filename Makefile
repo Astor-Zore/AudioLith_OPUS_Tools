@@ -10,7 +10,7 @@ CFLAGS  := -O2 -Wall -Wextra -std=c11 -D_DEFAULT_SOURCE
 LDFLAGS := -static -lm
 
 BIN = build/alith_opus_wav2bin build/alith_opus_bin2wav \
-      build/alith_opus_loudness
+      build/alith_loudness
 
 all: $(BIN)
 
@@ -31,7 +31,7 @@ build/alith_opus_bin2wav: src/bin2wav.c src/wav_writer.c $(OPUS_LIB) | build
 	$(CC) $(CFLAGS) -Isrc -I$(OPUS_INC) src/bin2wav.c src/wav_writer.c \
 		$(OPUS_LIB) -o $@ $(LDFLAGS)
 
-build/alith_opus_loudness: src/loudness_main.c src/loudness.c \
+build/alith_loudness: src/loudness_main.c src/loudness.c \
 		src/audio_decode.c src/cli_common.c src/wav_writer.c | build
 	$(CC) $(CFLAGS) -Isrc -Ithird_party src/loudness_main.c \
 		src/loudness.c src/audio_decode.c src/cli_common.c \

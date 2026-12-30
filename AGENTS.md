@@ -29,7 +29,7 @@
 | `third_party/miniaudio.h` | 第三方单头解码库（wav/mp3/flac/ogg/aac…） |
 | `third_party/opus-1.6.1/` | vendored libopus 1.6.1 源码（构建产物已 gitignore） |
 | `test/` | 回归素材与基线，**不进 git**（本地保留）：`test/bins/` 53 个 `.bin` + `.h`，`test/legacy/` 历史 wav |
-| `build/` | 三个静态二进制 `alith_opus_loudness`、`alith_opus_wav2bin`、`alith_opus_bin2wav`（入库） |
+| `build/` | 三个静态二进制 `alith_loudness`、`alith_opus_wav2bin`、`alith_opus_bin2wav`（入库） |
 | `.agents/` | 项目记忆：`docs/modules/` 模块手册、`plans/` 计划 |
 
 ## 3 文档索引
@@ -46,7 +46,7 @@
 
 1. 格式契约冻结，不得擅改：16000 Hz / 单声道 / 20 ms 帧（320 样本）/ CBR 32000 bps / 每帧恰好 80 字节 / `OPUS_APPLICATION_VOIP` / complexity 1 / VBR·FEC·DTX 关 / 尾帧补零。任一项要改必须同时对齐固件 `prompt_player_ops.c` 并更新文档。
 2. AR1 传输头规则：**默认不加**；`--header <hex>`（1..4 字节，如 `0xae86`）开启，`--header-threshold N`（默认 1800，严格小于）控阈值；头字节无语义，`--array` 生成的 `.h` 永不带头。小文件未加头会打 WARN。
-3. 工具分工：响度只在 `alith_opus_loudness` 里做（`--gain` / `--target-krms` / `--target-lufs` 三选一，`--peak-ceiling` 硬上限默认 -1 对所有模式生效，门限在未加权信号上判 -50 dBFS）；`wav2bin` 不接任何增益参数。测量在原生采样率/声道上做。
+3. 工具分工：响度只在 `alith_loudness` 里做（`--gain` / `--target-krms` / `--target-lufs` 三选一，`--peak-ceiling` 硬上限默认 -1 对所有模式生效，门限在未加权信号上判 -50 dBFS）；`wav2bin` 不接任何增益参数。测量在原生采样率/声道上做。
 4. 定位代码直接读 `src/*.c`（总共 ~1700 行）；本仓库未建 CodeGraph 索引。
 5. 不要改 `third_party/miniaudio.h`；不要删除本地 `test/`（回归基线，已 gitignore）。
 6. 验证方式：`make` 后跑 loudness → wav2bin → bin2wav 往返，并检查每个 bin 大小 % 80 == 0（默认不加头时）；回归锚点：`wav2bin --header 0xae86 --header-threshold 1800`（无 `--gain`）输出应与 `test/bins/*.bin` 逐字节一致。

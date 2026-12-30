@@ -1,13 +1,13 @@
 ---
-name: 响度均衡拆成独立工具 alith_opus_loudness
+name: 响度均衡拆成独立工具 alith_loudness
 status: shipped
 stage: finalized
 created: 2026-12-30
 updated: 2026-12-30
-summary: wav2bin 只做转换；新增 alith_opus_loudness：--gain / --target-krms / --target-lufs，输出同格式 WAV
+summary: wav2bin 只做转换；新增 alith_loudness：--gain / --target-krms / --target-lufs，输出同格式 WAV
 ---
 
-# 响度均衡拆成独立工具 alith_opus_loudness
+# 响度均衡拆成独立工具 alith_loudness
 
 ## 目标
 
@@ -20,7 +20,7 @@ summary: wav2bin 只做转换；新增 alith_opus_loudness：--gain / --target-k
 - [x] `src/cli_common.c/.h`：`parse_db` / `parse_gain` / `mkdir_p` / `is_audio_ext` / `write_all`
 - [x] `src/loudness_main.c`：新 CLI（`--gain` / `--target-krms` / `--target-lufs` + `--peak-ceiling` / `--no-clip` / `--analyze`）
 - [x] `src/wav2bin.c`：删除所有增益参数（含 `--wav`）与相关代码，改用共享解码/CLI 模块
-- [x] `Makefile`：新增 `build/alith_opus_loudness`，wav2bin 链接新模块
+- [x] `Makefile`：新增 `build/alith_loudness`，wav2bin 链接新模块
 
 ## 决策与权衡
 

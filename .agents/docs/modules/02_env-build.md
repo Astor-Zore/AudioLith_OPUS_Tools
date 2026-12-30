@@ -22,10 +22,10 @@ updated: 2026-12-30
 
 ```
 # 1) 调响度（不转格式，输出同采样率/声道的 PCM16 WAV）
-./build/alith_opus_loudness -i <文件|目录> -o <输出目录>
+./build/alith_loudness -i <文件|目录> -o <输出目录>
         (--gain <x|NdB> | --target-krms <dBFS> | --target-lufs <LUFS>)
         [--peak-ceiling <dBFS>] [--no-clip] [--analyze] [-h]
-./build/alith_opus_loudness -i <文件|目录> --analyze [mode] [options]  # 只测不写，-o 可省
+./build/alith_loudness -i <文件|目录> --analyze [mode] [options]  # 只测不写，-o 可省
 
 # 2) 转 bin（纯转换，无增益）
 ./build/alith_opus_wav2bin -i <文件|目录> -o <输出目录>
@@ -52,8 +52,8 @@ updated: 2026-12-30
 - 往返验证：`alith_opus_wav2bin -i x.wav -o out/` → `alith_opus_bin2wav -i out/x.bin -o check.wav`（听感对比；opus 有损 + 固定 6.5 ms 延迟，不逐样本比）
 - 帧对齐检查：`stat -c%s x.bin` 必须 `% 80 == 0`（默认不加头，必为 80 整数倍）
 - 传输头判定：只有 `--header` 给了且裸帧 `< 1800` 字节才加（`--header-threshold` 可改）
-- 幅值对比：`alith_opus_loudness --analyze` 打 peak/krms/lufs/crest 报表，不写文件；批量汇总含 landed 极差、ceiling-limited 数
-- 只调响度：`alith_opus_loudness --gain 1` 对 wav 源应逐字节还原（PCM 完全一致）；`ffprobe` 确认采样率/声道/位深与源一致
+- 幅值对比：`alith_loudness --analyze` 打 peak/krms/lufs/crest 报表，不写文件；批量汇总含 landed 极差、ceiling-limited 数
+- 只调响度：`alith_loudness --gain 1` 对 wav 源应逐字节还原（PCM 完全一致）；`ffprobe` 确认采样率/声道/位深与源一致
 
 ## 仓库外路径（不入库）
 

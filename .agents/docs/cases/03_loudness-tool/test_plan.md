@@ -8,7 +8,7 @@ updated: 2026-12-30
 
 ## 目标
 
-验证新工具 `alith_opus_loudness`（只调响度、不转格式）以及 `alith_opus_wav2bin` 回归纯转换。
+验证新工具 `alith_loudness`（只调响度、不转格式）以及 `alith_opus_wav2bin` 回归纯转换。
 
 ## 前置条件（固件版本 / 硬件 / 接线）
 

@@ -49,7 +49,7 @@ updated: 2026-12-30
 
 | 术语 | 含义 |
 |---|---|
-| `alith_opus_loudness` | 只调响度不转格式：`--gain` / `--target-krms` / `--target-lufs` + ceiling/no-clip/analyze，输出同采样率/声道 PCM16 WAV |
+| `alith_loudness` | 只调响度不转格式：`--gain` / `--target-krms` / `--target-lufs` + ceiling/no-clip/analyze，输出同采样率/声道 PCM16 WAV |
 | `alith_opus_wav2bin` | 任意音频 → 提示音 bin（纯转换，递归目录、AE86 头、`--array`）；**无增益参数** |
 | `alith_opus_bin2wav` | 提示音 bin → 16 kHz 单声道 WAV，交叉验证用 |
 | `opus_bin_cvt` | 旧 CLI（mode 2 解码 / mode 3 编码），旧 shell 工作流的核心，已退役，仅留作交叉验证 |

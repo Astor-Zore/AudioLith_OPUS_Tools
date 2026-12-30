@@ -3,7 +3,7 @@
  * into a Clover MCU prompt-sound .bin (raw concatenated Opus frames).
  *
  * This tool only *converts*: no loudness leveling, no gain.  Level the
- * material with alith_opus_loudness first (it writes a WAV), then convert.
+ * material with alith_loudness first (it writes a WAV), then convert.
  *
  * Output contract (must match the MCU prompt player):
  *   - Opus: 16000 Hz, mono, 20 ms frames (320 samples)
@@ -453,7 +453,7 @@ static void usage(const char *argv0)
 		"  -h, --help             this text\n"
 		"\n"
 		"NOTES:\n"
-		"  - No loudness leveling here: run alith_opus_loudness first.\n"
+		"  - No loudness leveling here: run alith_loudness first.\n"
 		"  - Default output is always the plain frame contract (size %% 80"
 		" == 0).\n"
 		"  - A warning is printed when a small bin is emitted without the\n"
