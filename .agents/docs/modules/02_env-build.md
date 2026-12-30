@@ -9,14 +9,14 @@ updated: 2026-12-30
 ## 构建（opus_convert）
 
 - 目录：仓库根（`make` 在仓库根执行）
-- 命令：`make` → 产物 `build/alith_opus_wav2bin`、`build/alith_opus_bin2wav`
+- 命令：`make` → 产物 `build/alith_opus_wav2bin`、`build/alith_opus_bin2wav`、`build/alith_loudness`
 - 编译器：gcc（Ubuntu 15.2.0）
 - 编译参数：`-O2 -Wall -Wextra -std=c11 -D_DEFAULT_SOURCE`，链接 `-static -lm`
 - 依赖（都已 vendored 进仓库，无外部下载）：
   - libopus 1.6.1 源码：`third_party/opus-1.6.1`（Makefile 变量 `OPUS_SRC`）；缺 `.libs/libopus.a` 时 Makefile 自动 `./configure --disable-shared --enable-static` 后 make
   - miniaudio 单头文件：`third_party/miniaudio.h`（解码 wav/mp3/flac/ogg/aac/m4a/mp4/wv/aiff/aif）
 - 产物是静态 ELF x86_64（`file` 显示 statically linked），无运行时依赖
-- 其他 target：`clean`（删 `build/`）
+- 其他 target：`clean`（删 `build/`）、`check`（跑 `scripts/check.sh`，自包含验收；`make check CORPUS=<语料目录>` 额外比对 53 个 golden bin）
 
 ## 运行
 
@@ -53,7 +53,8 @@ updated: 2026-12-30
 - 帧对齐检查：`stat -c%s x.bin` 必须 `% 80 == 0`（默认不加头，必为 80 整数倍）
 - 传输头判定：只有 `--header` 给了且裸帧 `< 1800` 字节才加（`--header-threshold` 可改）
 - 幅值对比：`alith_loudness --analyze` 打 peak/krms/lufs/crest 报表，不写文件；批量汇总含 landed 极差、ceiling-limited 数
-- 只调响度：`alith_loudness --gain 1` 对 wav 源应逐字节还原（PCM 完全一致）；`ffprobe` 确认采样率/声道/位深与源一致
+- 只调响度：`alith_loudness --gain 1` 对 wav 源应逐字节还原（PCM 完全一致）；`ffprobe` 确认采样率/声道/位深**和时长**与源一致（漏查时长曾放过立体声截断 bug）
+- 一键验收：`make check`（无 ffmpeg 依赖，python3 造夹具）；改动解码/重采样/量化后必跑 `make check CORPUS=<语料目录>`
 
 ## 仓库外路径（不入库）
 

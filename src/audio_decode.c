@@ -38,8 +38,11 @@ int audio_decode(const char *path, int mono_mixdown, pcm_buf_t *out)
 			chans = ch;
 	}
 
-	size_t cap = 1 << 20; /* grows below */
-	size_t len = 0;
+	/* `len` and `cap` are counted in *floats*; ma_decoder_read_pcm_frames()
+	 * takes and returns *frames*, so divide by the channel count before
+	 * asking for more than one frame. */
+	size_t cap = 1 << 20; /* in floats, grows below */
+	size_t len = 0;       /* in floats */
 	float *buf = malloc(cap * sizeof(float));
 	ma_uint64 got = 0;
 
@@ -48,18 +51,25 @@ int audio_decode(const char *path, int mono_mixdown, pcm_buf_t *out)
 		return -1;
 	}
 	for (;;) {
-		if (len == cap) {
+		if (cap - len < chans) { /* no room for one whole frame */
 			float *nb = realloc(buf, cap * 2 * sizeof(float));
 
-			if (!nb)
-				break;
+			if (!nb) {
+				free(buf);
+				ma_decoder_uninit(&dec);
+				fprintf(stderr,
+					"ERROR: out of memory decoding %s\n",
+					path);
+				return -1;
+			}
 			buf = nb;
 			cap *= 2;
 		}
-		r = ma_decoder_read_pcm_frames(&dec, buf + len, cap - len,
-					       &got);
+		ma_uint64 want = (ma_uint64)((cap - len) / chans);
+
+		r = ma_decoder_read_pcm_frames(&dec, buf + len, want, &got);
 		if (got > 0)
-			len += (size_t)got;
+			len += (size_t)got * chans;
 		if (got == 0 || (r != MA_SUCCESS && r != MA_AT_END))
 			break;
 	}

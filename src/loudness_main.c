@@ -6,7 +6,6 @@
  * one scalar gain, and writes a PCM16 WAV with the *source* sample rate and
  * channel count.
  */
-#include <dirent.h>
 #include <errno.h>
 #include <math.h>
 #include <stdint.h>
@@ -82,8 +81,10 @@ static int process_one(const char *in_path, const char *out_dir,
 
 	loudness_measure(pcm.samples, pcm.n, pcm.channels, pcm.rate, &ls);
 
-	const size_t frames = pcm.n / pcm.channels;
-	const size_t n = frames * pcm.channels;
+	const unsigned rate = pcm.rate;
+	const unsigned nch = pcm.channels;
+	const size_t frames = pcm.n / nch;
+	const size_t n = frames * nch;
 
 	/* ---- decide the gain ---- */
 	double want = 0.0, cap = o->ceiling - ls.peak_db;
@@ -110,9 +111,18 @@ static int process_one(const char *in_path, const char *out_dir,
 		have_metric = 1;
 	}
 
-	double gain_db = want;
+	/* digital silence: the dB metrics are -200, so "gain to target" is
+	 * absurd; leave the level alone and say so */
+	const int silent = ls.peak_db <= -199.0;
+	double gain_db = silent ? 0.0 : want;
 
-	if (want > cap) {
+	if (silent) {
+		have_metric = 0;
+		if (o->mode != MODE_NONE && !o->analyze)
+			fprintf(stderr,
+				"WARN: %s: digital silence — level unchanged\n",
+				label);
+	} else if (want > cap) {
 		gain_db = cap;
 		limited = 1;
 	}
@@ -165,9 +175,9 @@ static int process_one(const char *in_path, const char *out_dir,
 
 	printf("%-30s -> %-30s %7zu B %5.2fs %5uHz/%uch  peak %7.2f  krms"
 	       " %7.2f  lufs %s  crest %6.2f",
-	       label, base, frames * pcm.channels * 2,
-	       pcm.rate ? (double)frames / pcm.rate : 0.0, pcm.rate,
-	       pcm.channels, ls.peak_db, ls.krms_db, lufs_s, ls.crest_db);
+	       label, base, frames * nch * 2,
+	       rate ? (double)frames / rate : 0.0, rate, nch, ls.peak_db,
+	       ls.krms_db, lufs_s, ls.crest_db);
 	if (o->mode != MODE_NONE)
 		printf("  gain %+6.2f%s  clip %d", gain_db,
 		       limited ? "(lim)" : "", clipped);
@@ -213,8 +223,7 @@ static int process_one(const char *in_path, const char *out_dir,
 	char wav_path[2048];
 
 	snprintf(wav_path, sizeof(wav_path), "%s/%s.wav", out_dir, base);
-	int rc = wav_writer_write_ex(wav_path, pcm.rate, pcm.channels, out,
-				     frames);
+	int rc = wav_writer_write_ex(wav_path, rate, nch, out, frames);
 
 	if (rc != 0)
 		fprintf(stderr, "ERROR: cannot write %s\n", wav_path);
@@ -224,63 +233,17 @@ static int process_one(const char *in_path, const char *out_dir,
 
 /* ---- directory walk ------------------------------------------------------- */
 
-static int walk_dir(const char *in_root, const char *out_root,
-		    const char *rel_prefix, const opts_t *o, stats_t *st,
-		    int *ok, int *failed)
+typedef struct {
+	const opts_t *o;
+	stats_t      *st;
+} walk_ctx_t;
+
+static int process_cb(const char *in_path, const char *out_dir,
+		      const char *rel_name, const char *label, void *ctx)
 {
-	DIR *d = opendir(in_root);
+	walk_ctx_t *c = ctx;
 
-	if (!d) {
-		fprintf(stderr, "ERROR: cannot open %s\n", in_root);
-		return -1;
-	}
-
-	struct dirent *ent;
-
-	while ((ent = readdir(d)) != NULL) {
-		if (!strcmp(ent->d_name, ".") || !strcmp(ent->d_name, ".."))
-			continue;
-
-		char in_path[2048], out_path[2048], sub[2048];
-
-		snprintf(in_path, sizeof(in_path), "%s/%s", in_root,
-			 ent->d_name);
-		struct stat sb;
-
-		if (stat(in_path, &sb) != 0)
-			continue;
-		if (S_ISDIR(sb.st_mode)) {
-			snprintf(out_path, sizeof(out_path), "%s/%s", out_root,
-				 ent->d_name);
-			if (!o->analyze)
-				mkdir_p(out_path);
-			if (rel_prefix && *rel_prefix)
-				snprintf(sub, sizeof(sub), "%s/%s", rel_prefix,
-					 ent->d_name);
-			else
-				snprintf(sub, sizeof(sub), "%s", ent->d_name);
-			walk_dir(in_path, out_path, sub, o, st, ok, failed);
-			continue;
-		}
-		if (!is_audio_ext(ent->d_name))
-			continue;
-
-		char label[1024];
-
-		if (rel_prefix && *rel_prefix)
-			snprintf(label, sizeof(label), "%s/%s", rel_prefix,
-				 ent->d_name);
-		else
-			snprintf(label, sizeof(label), "%s", ent->d_name);
-
-		if (process_one(in_path, out_root, ent->d_name, label, o,
-				st) == 0)
-			(*ok)++;
-		else
-			(*failed)++;
-	}
-	closedir(d);
-	return 0;
+	return process_one(in_path, out_dir, rel_name, label, c->o, c->st);
 }
 
 int main(int argc, char **argv)
@@ -389,7 +352,10 @@ int main(int argc, char **argv)
 
 	if (!o.analyze)
 		mkdir_p(out_dir);
-	walk_dir(in_path, out_dir, "", &o, &st, &ok, &failed);
+	walk_ctx_t wc = {.o = &o, .st = &st};
+
+	walk_audio_dir(in_path, out_dir, "", !o.analyze, process_cb, &wc, &ok,
+		       &failed);
 
 	if (st.n_metric > 0)
 		printf("\ndone: %d ok, %d failed | landed %.2f .. %.2f"

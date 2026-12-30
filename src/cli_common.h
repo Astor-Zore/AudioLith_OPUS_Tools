@@ -21,4 +21,18 @@ int  is_audio_ext(const char *name);
 /* write the whole buffer, creating nothing. 0 ok. */
 int  write_all(const char *path, const void *data, size_t n);
 
+/* Called once per audio file found by walk_audio_dir().  in_path is the file,
+ * out_dir the mirrored output directory, rel_name the file name, label the
+ * path relative to the walk root (used in reports). 0 = success. */
+typedef int (*audio_file_fn)(const char *in_path, const char *out_dir,
+			     const char *rel_name, const char *label,
+			     void *ctx);
+
+/* Recursive walk over the audio files under in_root, mirroring the directory
+ * tree into out_root.  Output subdirectories are created only when
+ * make_dirs != 0.  *ok / *failed are bumped per file.  0 = walk ok. */
+int  walk_audio_dir(const char *in_root, const char *out_root,
+		    const char *rel_prefix, int make_dirs,
+		    audio_file_fn fn, void *ctx, int *ok, int *failed);
+
 #endif

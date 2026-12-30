@@ -13,11 +13,13 @@
  */
 #include "pcm_resampler.h"
 #include <math.h>
+#include <stdlib.h>
 #include <string.h>
 
 #define TAPS_HALF 48 /* taps each side = 96 taps total */
 #define CUTOFF_MARGIN 0.94 /* fold cutoff slightly below Nyquist */
 #define SINC_ZERO 1e-9 /* |x| below this counts as exact zero */
+#define MAX_PHASES 2048 /* above this, fall back to direct evaluation */
 
 static float blackman(float x /* -1..1, 0 at center */)
 {
@@ -26,6 +28,29 @@ static float blackman(float x /* -1..1, 0 at center */)
 	const float a0 = 0.42f, a1 = 0.5f, a2 = 0.08f;
 	return a0 + a1 * cosf((float)M_PI * x) +
 	       a2 * cosf(2.0f * (float)M_PI * x);
+}
+
+static double kernel_tap(double d, double fc)
+{
+	const double s = 2.0 * fc * d;
+	double sinc = 1.0;
+
+	if (fabs(s) > SINC_ZERO)
+		sinc = sin(M_PI * s) / (M_PI * s);
+	const double w = blackman((float)(d / (double)TAPS_HALF));
+
+	return 2.0 * fc * sinc * w;
+}
+
+static unsigned long gcd_u(unsigned long a, unsigned long b)
+{
+	while (b) {
+		unsigned long t = a % b;
+
+		a = b;
+		b = t;
+	}
+	return a;
 }
 
 size_t pcm_resampler_out_len(size_t n_in, unsigned in_rate,
@@ -61,6 +86,28 @@ size_t pcm_resampler_run(const float *in, size_t n_in,
 			 fmin((double)in_rate, (double)out_rate) /
 			 (double)in_rate;
 
+	/* the fractional input position repeats with this period, so the 96
+	 * kernel taps can be tabulated instead of calling sin()/cos() per tap
+	 * (44.1k -> 16k: 160 phases) */
+	const size_t width = 2 * TAPS_HALF + 1;
+	unsigned long g = gcd_u((unsigned long)in_rate, (unsigned long)out_rate);
+	size_t period = g ? (size_t)((unsigned long)out_rate / g) : 0;
+	double *tab = NULL;
+
+	if (period > 0 && period <= MAX_PHASES) {
+		tab = malloc(period * width * sizeof(double));
+		if (tab) {
+			for (size_t r = 0; r < period; r++) {
+				const double tr = (double)r * step;
+				const double frac = tr - floor(tr);
+
+				for (long m = -TAPS_HALF; m <= TAPS_HALF; m++)
+					tab[r * width + (size_t)(m + TAPS_HALF)] =
+						kernel_tap(frac + (double)m, fc);
+			}
+		}
+	}
+
 	for (size_t n = 0; n < n_out; n++) {
 		/* position of output sample n measured in input samples */
 		const double t = (double)n * step;
@@ -74,18 +121,20 @@ size_t pcm_resampler_run(const float *in, size_t n_in,
 			k1 = (long)n_in - 1;
 
 		double acc = 0.0;
-		for (long k = k0; k <= k1; k++) {
-			const double d = t - (double)k; /* in input samples */
-			const double s = 2.0 * fc * d;
-			double sinc = 1.0;
-			if (fabs(s) > SINC_ZERO)
-				sinc = sin(M_PI * s) / (M_PI * s);
-			const double w =
-				blackman((float)(d / (double)TAPS_HALF));
-			acc += in[k] * (2.0 * fc * sinc * w);
+
+		if (tab) {
+			const long i0 = (long)floor(t);
+			const double *row = tab + (n % period) * width;
+
+			for (long k = k0; k <= k1; k++)
+				acc += in[k] * row[i0 - k + TAPS_HALF];
+		} else {
+			for (long k = k0; k <= k1; k++)
+				acc += in[k] * kernel_tap(t - (double)k, fc);
 		}
 		out[n] = (float)acc;
 	}
+	free(tab);
 
 	return n_out;
 }

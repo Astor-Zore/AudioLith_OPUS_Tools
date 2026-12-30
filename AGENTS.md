@@ -9,7 +9,7 @@
 | 定位 | 提示音工具链：任意音频 → 响度均衡 WAV → MCU 可播 `.bin`，`.bin` → WAV 交叉验证 |
 | 语言与框架 | C11；miniaudio（解码）+ libopus 1.6.1（vendored）静态链接 |
 | 代码根 | `src/`（唯一事实源） |
-| 构建入口 | `make`（Makefile）；`OPUS_SRC ?= third_party/opus-1.6.1`，缺 `.libs/libopus.a` 时自动 configure+make |
+| 构建入口 | `make` + `make check`（Makefile）；`OPUS_SRC ?= third_party/opus-1.6.1`，缺 `.libs/libopus.a` 时自动 configure+make |
 | 运行·烧录通道 | 本地 x86_64 Linux 直接运行（静态零依赖）；产物 `adb push` 到设备 `/mnt/vendor/persist/mcu/audio/<资源表内文件名>.bin` |
 | 调试通道 | `alith_opus_bin2wav -i x.bin -o check.wav` 听感对比；设备串口 shell `prompt play` / `prompt status` |
 | 索引状态 | 无 `.codegraph/`；git 仓库（`main` 分支） |
@@ -49,7 +49,7 @@
 3. 工具分工：响度只在 `alith_loudness` 里做（`--gain` / `--target-krms` / `--target-lufs` 三选一，`--peak-ceiling` 硬上限默认 -1 对所有模式生效，门限在未加权信号上判 -50 dBFS）；`wav2bin` 不接任何增益参数。测量在原生采样率/声道上做。
 4. 定位代码直接读 `src/*.c`（总共 ~1700 行）；本仓库未建 CodeGraph 索引。
 5. 不要改 `third_party/miniaudio.h`；不要删除本地 `test/`（回归基线，已 gitignore）。
-6. 验证方式：`make` 后跑 loudness → wav2bin → bin2wav 往返，并检查每个 bin 大小 % 80 == 0（默认不加头时）；回归锚点：`wav2bin --header 0xae86 --header-threshold 1800`（无 `--gain`）输出应与 `test/bins/*.bin` 逐字节一致。
+6. 验证方式：`make check`（自包含 13 项，无 ffmpeg 依赖）；带语料 `make check CORPUS=<语料目录>` 额外比对回归锚点（`wav2bin --header 0xae86 --header-threshold 1800` 输出应与 `test/bins/*.bin` 逐字节一致）。改解码/重采样/量化必跑语料版。
 7. 对外只交付 `build/` 三个静态二进制 + 手册；构建说明、验证数据、源码清单不写进客户手册。
 8. **本仓库公开**：任何入库文件不得写客户素材、内部固件仓库路径、内部主机绝对路径。
 9. 收尾前按 §5 自查一次，只改受影响的条目，不重写全文。

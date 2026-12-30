@@ -43,4 +43,10 @@ build:
 clean:
 	rm -rf build
 
-.PHONY: all clean
+# acceptance checks (self-contained); set CORPUS=<dir> to also compare the
+# 53 golden .bin files in test/bins against a fresh conversion
+CORPUS ?=
+check: all
+	./scripts/check.sh $(CORPUS)
+
+.PHONY: all clean check

@@ -3,10 +3,14 @@
  *
  * Coefficients are derived at run time from the analog prototype parameters
  * (the 48 kHz table in the standard is the fs=48000 case of these formulas):
- *   stage 1 high shelf : f0 = 1681.974450955533, G = 3.999843853973347 dB,
- *                        Q = 0.7071752369554196
+ *   stage 1 high shelf  : f0 = 1681.974450955533, G = 3.999843853973347 dB,
+ *                         Q = 0.7071752369554196
  *   stage 2 RLB highpass: f0 = 38.13547087602444, Q = 0.5
  * Verified against ffmpeg's ebur128 (<= 0.05 dB) on the prompt assets.
+ *
+ * Memory: one pass over the signal, keeping only a float per-frame power
+ * array (4 B/frame) on top of the input buffer — no copy of the weighted
+ * signal.
  */
 #include "loudness.h"
 
@@ -67,6 +71,11 @@ static inline double bq_step(const biquad_t *f, double v, double *s)
 	return o;
 }
 
+static double ms_to_lufs(double ms)
+{
+	return ms > 0.0 ? LUFS_OFFSET + 10.0 * log10(ms) : -200.0;
+}
+
 void loudness_measure(const float *x, size_t n, unsigned channels,
 		      unsigned rate, loudness_stats_t *st)
 {
@@ -91,43 +100,52 @@ void loudness_measure(const float *x, size_t n, unsigned channels,
 	}
 	st->peak_db = peak > 0.0 ? 20.0 * log10(peak) : -200.0;
 
-	/* ---- K-weight every channel (interleaved layout kept) ---- */
-	double *w = malloc(n * sizeof(double));
-	double *pfx = NULL;
+	/* ---- one pass: K-weight, gate, per-frame power ---- */
+	const size_t bl = (size_t)((double)rate * BLOCK_MS / 1000.0 + 0.5);
+	const size_t hop = bl / HOP_DIV ? bl / HOP_DIV : 1;
+	int    want_blocks = (bl > 0 && frames >= bl);
 
-	if (!w)
+	float  *pwr = want_blocks ? malloc(frames * sizeof(float)) : NULL;
+	double *s1 = calloc(channels, 4 * sizeof(double));
+	double *s2 = calloc(channels, 4 * sizeof(double));
+
+	if (!s1 || !s2 || (want_blocks && !pwr)) {
+		free(pwr);
+		free(s1);
+		free(s2);
 		return;
-
-	biquad_t s1, s2;
-
-	design_shelf((double)rate, &s1);
-	design_hpf((double)rate, &s2);
-
-	for (unsigned c = 0; c < channels; c++) {
-		double st1[4] = {0, 0, 0, 0};
-		double st2[4] = {0, 0, 0, 0};
-
-		for (size_t f = 0; f < frames; f++) {
-			const double v = (double)x[f * channels + c];
-			const double o = bq_step(&s1, v, st1);
-
-			w[f * channels + c] = bq_step(&s2, o, st2);
-		}
 	}
 
-	/* ---- K-weighted RMS, gated on the *unweighted* signal ---- */
+	biquad_t shelf, hpf;
+
+	design_shelf((double)rate, &shelf);
+	design_hpf((double)rate, &hpf);
+
 	const double gate = pow(10.0, LOUDNESS_SILENCE_GATE_DB / 20.0);
 	double s2sum = 0.0;
 	size_t act = 0;
 
-	for (size_t i = 0; i < n; i++) {
-		if (fabs((double)x[i]) >= gate) {
-			const double v = w[i];
+	for (size_t f = 0; f < frames; f++) {
+		double pf = 0.0;
 
-			s2sum += v * v;
-			act++;
+		for (unsigned c = 0; c < channels; c++) {
+			const double v = (double)x[f * channels + c];
+			const double o = bq_step(&shelf, v, s1 + 4 * c);
+			const double w = bq_step(&hpf, o, s2 + 4 * c);
+
+			/* the gate looks at the *unweighted* sample */
+			if (fabs(v) >= gate) {
+				s2sum += w * w;
+				act++;
+			}
+			pf += w * w;
 		}
+		if (pwr)
+			pwr[f] = (float)pf;
 	}
+	free(s1);
+	free(s2);
+
 	if (act > 0) {
 		const double ms = s2sum / (double)act;
 
@@ -135,92 +153,63 @@ void loudness_measure(const float *x, size_t n, unsigned channels,
 	}
 	st->crest_db = st->peak_db - st->krms_db;
 
-	/* ---- BS.1770-4 integrated loudness ---- */
-	const size_t bl = (size_t)((double)rate * BLOCK_MS / 1000.0 + 0.5);
-	const size_t hop = bl / HOP_DIV ? bl / HOP_DIV : 1;
+	/* ---- BS.1770-4 integrated loudness (sliding block sum) ---- */
+	if (pwr) {
+		const size_t nb = (frames - bl) / hop + 1;
+		double *z = malloc(nb * sizeof(double));
+		size_t nz = 0;
 
-	if (bl > 0 && frames >= bl) {
-		pfx = malloc((frames + 1) * sizeof(double));
-		if (pfx) {
-			pfx[0] = 0.0;
-			for (size_t f = 0; f < frames; f++) {
-				double p = 0.0;
+		if (z) {
+			double win = 0.0;
 
-				for (unsigned c = 0; c < channels; c++) {
-					const double v = w[f * channels + c];
+			for (size_t i = 0; i < bl; i++)
+				win += (double)pwr[i];
+			z[nz++] = win / (double)bl;
 
-					p += v * v;
+			for (size_t j = 1; j < nb; j++) {
+				const size_t out = (j - 1) * hop;
+				const size_t in = out + bl;
+
+				for (size_t i = 0; i < hop; i++) {
+					win -= (double)pwr[out + i];
+					win += (double)pwr[in + i];
 				}
-				pfx[f + 1] = pfx[f] + p;
+				z[nz++] = win / (double)bl;
 			}
 
-			const size_t nb = (frames - bl) / hop + 1;
-			double *z = malloc(nb * sizeof(double));
-			size_t nz = 0;
+			/* absolute gate: -70 LUFS */
+			double sum = 0.0;
+			size_t keep = 0;
 
-			if (z) {
-				for (size_t j = 0; j < nb; j++) {
-					const size_t s = j * hop;
-					const double ms =
-						(pfx[s + bl] - pfx[s]) /
-						(double)bl;
-
-					z[nz++] = ms;
+			for (size_t j = 0; j < nz; j++) {
+				if (ms_to_lufs(z[j]) > -70.0) {
+					sum += z[j];
+					keep++;
 				}
-
-				/* absolute gate: -70 LUFS */
-				double sum = 0.0;
-				size_t keep = 0;
+			}
+			if (keep > 0) {
+				/* relative gate: -10 LU below the gated mean */
+				const double rel =
+					ms_to_lufs(sum / (double)keep) - 10.0;
+				double sum2 = 0.0;
+				size_t keep2 = 0;
 
 				for (size_t j = 0; j < nz; j++) {
-					const double l =
-						z[j] > 0.0
-							? LUFS_OFFSET +
-								  10.0 *
-									  log10(z[j])
-							: -200.0;
+					const double l = ms_to_lufs(z[j]);
 
-					if (l > -70.0) {
-						sum += z[j];
-						keep++;
+					if (l > -70.0 && l > rel) {
+						sum2 += z[j];
+						keep2++;
 					}
 				}
-				if (keep > 0) {
-					/* relative gate: -10 LU below the
-					 * absolute-gated mean */
-					const double rel =
-						LUFS_OFFSET +
-						10.0 * log10(sum / (double)keep) -
-						10.0;
-					double sum2 = 0.0;
-					size_t keep2 = 0;
-
-					for (size_t j = 0; j < nz; j++) {
-						const double l =
-							z[j] > 0.0
-								? LUFS_OFFSET +
-									  10.0 *
-										  log10(z[j])
-								: -200.0;
-
-						if (l > -70.0 && l > rel) {
-							sum2 += z[j];
-							keep2++;
-						}
-					}
-					if (keep2 > 0) {
-						st->lufs =
-							LUFS_OFFSET +
-							10.0 *
-								log10(sum2 /
-								      (double)keep2);
-						st->lufs_valid = 1;
-					}
+				if (keep2 > 0) {
+					st->lufs = ms_to_lufs(sum2 /
+							      (double)keep2);
+					st->lufs_valid = 1;
 				}
-				free(z);
 			}
+			free(z);
 		}
-		free(pfx);
+		free(pwr);
 	}
-	free(w);
 }

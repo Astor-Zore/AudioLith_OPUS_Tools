@@ -28,7 +28,6 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
-#include <dirent.h>
 #include <sys/stat.h>
 #include <math.h>
 #include <errno.h>
@@ -61,10 +60,6 @@ typedef struct {
 	int	 emit_array;  /* also emit .h array file */
 	int	 analyze;     /* measure + report only, write nothing */
 } opts_t;
-
-typedef struct {
-	int n_files;
-} stats_t;
 
 /* ---- option parsing helpers ---------------------------------------------- */
 
@@ -113,28 +108,9 @@ static void measure_pcm(const float *x, size_t n, double *peak_out,
 
 /* ---- encode one mono float PCM buffer to raw bin -------------------------- */
 
-static int encode_bin(const pcm_buf_t *pcm, uint8_t **bin_out,
-		      size_t *bin_len)
+static int encode_bin(const float *src, size_t src_n, uint8_t **bin_out,
+		      size_t *bin_len, size_t *clipped_out)
 {
-	float *pcm16k = NULL;
-	size_t n16 = 0;
-
-	if (pcm->rate != DEV_SAMPLE_RATE) {
-		n16 = pcm_resampler_out_len(pcm->n, pcm->rate,
-					    DEV_SAMPLE_RATE);
-		pcm16k = malloc((n16 + FRAME_SAMPLES) * sizeof(float));
-		size_t got = pcm_resampler_run(pcm->samples, pcm->n,
-					       pcm->rate, DEV_SAMPLE_RATE,
-					       pcm16k, n16);
-
-		if (got != n16) {
-			free(pcm16k);
-			return -1;
-		}
-	}
-	const float *src = pcm16k ? pcm16k : pcm->samples;
-	size_t src_n = pcm16k ? n16 : pcm->n;
-
 	size_t n_frames = (src_n + FRAME_SAMPLES - 1) / FRAME_SAMPLES;
 	uint8_t *bin = malloc(n_frames * FRAME_BYTES);
 	int16_t  frame[FRAME_SAMPLES];
@@ -147,7 +123,6 @@ static int encode_bin(const pcm_buf_t *pcm, uint8_t **bin_out,
 	if (err != OPUS_OK || !enc) {
 		fprintf(stderr, "ERROR: opus_encoder_create failed (%d)\n",
 			err);
-		free(pcm16k);
 		return -1;
 	}
 	opus_encoder_ctl(enc, OPUS_SET_BITRATE(DEV_BITRATE));
@@ -166,10 +141,13 @@ static int encode_bin(const pcm_buf_t *pcm, uint8_t **bin_out,
 		for (size_t i = 0; i < have; i++) {
 			double v = (double)src[f * FRAME_SAMPLES + i];
 
-			if (v > 1.0)
+			if (v > 1.0) {
 				v = 1.0;
-			else if (v < -1.0)
+				(*clipped_out)++;
+			} else if (v < -1.0) {
 				v = -1.0;
+				(*clipped_out)++;
+			}
 			frame[i] = (int16_t)lrintf((float)(v * 32767.0));
 		}
 		memset(frame + have, 0,
@@ -182,7 +160,6 @@ static int encode_bin(const pcm_buf_t *pcm, uint8_t **bin_out,
 			fprintf(stderr, "ERROR: opus_encode frame %zu: %s\n",
 				f, opus_strerror(nb));
 			opus_encoder_destroy(enc);
-			free(pcm16k);
 			free(bin);
 			return -1;
 		}
@@ -197,14 +174,12 @@ static int encode_bin(const pcm_buf_t *pcm, uint8_t **bin_out,
 				" — CBR broken?\n",
 				f, nb, FRAME_BYTES);
 			opus_encoder_destroy(enc);
-			free(pcm16k);
 			free(bin);
 			return -1;
 		}
 	}
 
 	opus_encoder_destroy(enc);
-	free(pcm16k);
 	*bin_out = bin;
 	*bin_len = n_frames * FRAME_BYTES;
 	return 0;
@@ -259,17 +234,46 @@ static int write_array_header(const char *path, const char *sym,
 
 static int convert_one(const char *in_path, const char *out_dir,
 		       const char *rel_name, const char *label,
-		       const opts_t *o, stats_t *st)
+		       const opts_t *o)
 {
 	pcm_buf_t pcm;
 
 	if (audio_decode(in_path, 1 /*mono mixdown*/, &pcm) != 0)
 		return -1;
 
-	uint8_t *raw = NULL;
-	size_t raw_len = 0;
+	/* resample once to 16 kHz; measure and encode from the same buffer */
+	float *pcm16k = NULL;
+	const float *src = pcm.samples;
+	size_t src_n = pcm.n;
 
-	if (encode_bin(&pcm, &raw, &raw_len) != 0) {
+	if (pcm.rate != DEV_SAMPLE_RATE) {
+		size_t n16 = pcm_resampler_out_len(pcm.n, pcm.rate,
+						   DEV_SAMPLE_RATE);
+
+		pcm16k = malloc((n16 + FRAME_SAMPLES) * sizeof(float));
+		if (!pcm16k) {
+			audio_decode_free(&pcm);
+			return -1;
+		}
+		size_t got = pcm_resampler_run(pcm.samples, pcm.n, pcm.rate,
+					       DEV_SAMPLE_RATE, pcm16k, n16);
+
+		if (got != n16) {
+			fprintf(stderr, "ERROR: resample failed for %s\n",
+				label);
+			free(pcm16k);
+			audio_decode_free(&pcm);
+			return -1;
+		}
+		src = pcm16k;
+		src_n = n16;
+	}
+
+	uint8_t *raw = NULL;
+	size_t raw_len = 0, clipped = 0;
+
+	if (encode_bin(src, src_n, &raw, &raw_len, &clipped) != 0) {
+		free(pcm16k);
 		audio_decode_free(&pcm);
 		return -1;
 	}
@@ -277,22 +281,8 @@ static int convert_one(const char *in_path, const char *out_dir,
 	/* report numbers are taken on the 16 kHz mono signal that was encoded */
 	double peak = 0.0, rms = 0.0;
 
-	{
-		float *pcm16k = NULL;
-		size_t n16 = 0;
-
-		if (pcm.rate != DEV_SAMPLE_RATE) {
-			n16 = pcm_resampler_out_len(pcm.n, pcm.rate,
-						    DEV_SAMPLE_RATE);
-			pcm16k = malloc((n16 + FRAME_SAMPLES) * sizeof(float));
-			pcm_resampler_run(pcm.samples, pcm.n, pcm.rate,
-					  DEV_SAMPLE_RATE, pcm16k, n16);
-			measure_pcm(pcm16k, n16, &peak, &rms);
-			free(pcm16k);
-		} else {
-			measure_pcm(pcm.samples, pcm.n, &peak, &rms);
-		}
-	}
+	measure_pcm(src, src_n, &peak, &rms);
+	free(pcm16k);
 	audio_decode_free(&pcm);
 
 	/* output paths */
@@ -324,9 +314,11 @@ static int convert_one(const char *in_path, const char *out_dir,
 	       o->emit_array ? "  +array" : "",
 	       o->analyze ? "  [analyze]" : "");
 
-	st->n_files++;
-
-	/* ---- warning ---- */
+	/* ---- warnings ---- */
+	if (clipped > 0 && !o->analyze)
+		fprintf(stderr,
+			"WARN: %s: %zu samples above full scale were clipped\n",
+			label, clipped);
 	if (!use_hdr && (long)raw_len < o->threshold && !o->analyze)
 		fprintf(stderr,
 			"WARN: %s: raw %zu B < %ld — AR1 file-sync needs the"
@@ -363,64 +355,11 @@ static int convert_one(const char *in_path, const char *out_dir,
 
 /* ---- recursive batch ------------------------------------------------------ */
 
-static int walk_dir(const char *in_root, const char *out_root,
-		    const char *rel_prefix, const opts_t *o, stats_t *st,
-		    int *converted, int *failed)
+static int convert_cb(const char *in_path, const char *out_dir,
+		      const char *rel_name, const char *label, void *ctx)
 {
-	DIR *d = opendir(in_root);
-
-	if (!d) {
-		fprintf(stderr, "ERROR: cannot open %s\n", in_root);
-		return -1;
-	}
-
-	struct dirent *ent;
-
-	while ((ent = readdir(d)) != NULL) {
-		if (!strcmp(ent->d_name, ".") || !strcmp(ent->d_name, ".."))
-			continue;
-
-		char in_path[2048], out_path[2048], sub[2048];
-
-		snprintf(in_path, sizeof(in_path), "%s/%s", in_root,
-			 ent->d_name);
-		struct stat sb;
-
-		if (stat(in_path, &sb) != 0)
-			continue;
-		if (S_ISDIR(sb.st_mode)) {
-			snprintf(out_path, sizeof(out_path), "%s/%s", out_root,
-				 ent->d_name);
-			if (!o->analyze)
-				mkdir_p(out_path);
-			if (rel_prefix && *rel_prefix)
-				snprintf(sub, sizeof(sub), "%s/%s", rel_prefix,
-					 ent->d_name);
-			else
-				snprintf(sub, sizeof(sub), "%s", ent->d_name);
-			walk_dir(in_path, out_path, sub, o, st, converted,
-				 failed);
-			continue;
-		}
-		if (!is_audio_ext(ent->d_name))
-			continue;
-
-		char label[1024];
-
-		if (rel_prefix && *rel_prefix)
-			snprintf(label, sizeof(label), "%s/%s", rel_prefix,
-				 ent->d_name);
-		else
-			snprintf(label, sizeof(label), "%s", ent->d_name);
-
-		if (convert_one(in_path, out_root, ent->d_name, label, o,
-				st) == 0)
-			(*converted)++;
-		else
-			(*failed)++;
-	}
-	closedir(d);
-	return 0;
+	return convert_one(in_path, out_dir, rel_name, label,
+			   (const opts_t *)ctx);
 }
 
 static void usage(const char *argv0)
@@ -526,7 +465,6 @@ int main(int argc, char **argv)
 	if (!out_dir)
 		out_dir = ".";
 
-	stats_t st = {0};
 	struct stat sb;
 
 	if (stat(in_path, &sb) == 0 && S_ISREG(sb.st_mode)) {
@@ -535,7 +473,7 @@ int main(int argc, char **argv)
 		const char *base = strrchr(in_path, '/');
 
 		base = base ? base + 1 : in_path;
-		return convert_one(in_path, out_dir, base, base, &o, &st) == 0
+		return convert_one(in_path, out_dir, base, base, &o) == 0
 			       ? 0
 			       : 1;
 	}
@@ -544,7 +482,8 @@ int main(int argc, char **argv)
 
 	if (!o.analyze)
 		mkdir_p(out_dir);
-	walk_dir(in_path, out_dir, "", &o, &st, &converted, &failed);
+	walk_audio_dir(in_path, out_dir, "", !o.analyze, convert_cb, &o,
+		       &converted, &failed);
 	printf("\ndone: %d ok, %d failed\n", converted, failed);
 	return failed ? 1 : 0;
 }

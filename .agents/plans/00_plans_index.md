@@ -11,3 +11,4 @@
 | 02 | [只调增益不改格式（--wav 模式）](02_gain-only-wav/plan.md) | shipped | finalized | 2026-12-30 | wav2bin 增加 --wav：保留源采样率/声道/位深，只施加 gain/target-rms，输出 WAV（PCM16），不编码 opus |
 | 03 | [MCU/Temp 重新定电平交付](03_relevel-mcu-temp/plan.md) | dropped | finalized | 2026-12-30 | 四个音色 tts 目标 -19 dBFS、pmt 目标 -20.5 dBFS，输出到 MCU/Temp，带 AE86 头 |
 | 04 | [响度均衡拆成独立工具 alith_loudness](04_split-loudness-tool/plan.md) | shipped | finalized | 2026-12-30 | wav2bin 只做转换；新增 alith_loudness：--gain / --target-krms / --target-lufs，输出同格式 WAV |
+| 05 | [05_fix-review-findings](05_fix-review-findings/plan.md) | shipped | done | 2026-12-30 | - |
