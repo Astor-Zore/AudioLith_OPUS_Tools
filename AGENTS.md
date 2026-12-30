@@ -18,10 +18,10 @@
 
 | 路径 | 职责 |
 |---|---|
-| `src/wav2bin.c` | 任意格式解码 → 单声道 → 重采样 → 16k/20ms/CBR32k 编码 → `.bin`（AE86 头、`--array` `.h`、递归目录） |
+| `src/wav2bin.c` | 任意格式解码 → 单声道 → 重采样 → 16k/20ms/CBR32k 编码 → `.bin`（AE86 头、`--array` `.h`、递归目录）；`--wav` 只调增益保格式输出 WAV |
 | `src/bin2wav.c` | 80 字节帧解码回 16 kHz 单声道 WAV（传输头自动判定 / `--header-bytes` / `--loose`） |
 | `src/pcm_resampler.c` `.h` | 96 抽头 Blackman 窗 sinc 重采样，抗混叠实测约 -78 dB |
-| `src/wav_writer.c` `.h` | 最小 PCM16 单声道 WAV 写出 |
+| `src/wav_writer.c` `.h` | 最小 PCM16 WAV 写出（`wav_writer_write` 单声道 / `wav_writer_write_ex` N 声道） |
 | `third_party/miniaudio.h` | 第三方单头解码库（wav/mp3/flac/ogg/aac…） |
 | `third_party/opus-1.6.1/` | vendored libopus 1.6.1 源码（构建产物已 gitignore） |
 | `test/` | 回归素材与基线，**不进 git**（本地保留）：`test/bins/` 53 个 `.bin` + `.h`，`test/legacy/` 历史 wav |

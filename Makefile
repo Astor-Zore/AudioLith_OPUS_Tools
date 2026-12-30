@@ -20,9 +20,9 @@ $(OPUS_LIB):
 		--disable-maintainer-mode CFLAGS="-O2" \
 		> /dev/null && $(MAKE) -j$$(nproc) > /dev/null
 
-build/alith_opus_wav2bin: src/wav2bin.c src/pcm_resampler.c $(OPUS_LIB) | build
+build/alith_opus_wav2bin: src/wav2bin.c src/pcm_resampler.c src/wav_writer.c $(OPUS_LIB) | build
 	$(CC) $(CFLAGS) -Isrc -I$(OPUS_INC) -Ithird_party $< src/pcm_resampler.c \
-		$(OPUS_LIB) -o $@ $(LDFLAGS)
+		src/wav_writer.c $(OPUS_LIB) -o $@ $(LDFLAGS)
 
 build/alith_opus_bin2wav: src/bin2wav.c src/wav_writer.c $(OPUS_LIB) | build
 	$(CC) $(CFLAGS) -Isrc -I$(OPUS_INC) $< src/wav_writer.c \

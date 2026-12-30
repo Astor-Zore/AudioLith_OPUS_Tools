@@ -21,10 +21,10 @@ Clover 提示音的两个命令行工具，客户可脱离 ffmpeg / opus 工具�
 
 | 路径 | 职责 |
 |---|---|
-| `src/wav2bin.c`（798 行） | 解码 → 单声道 → 重采样 → 测量/增益 → 编码 → `.bin`；参数解析、递归遍历、AR1 传输头、`.h` 数组、报表 |
+| `src/wav2bin.c`（962 行） | 解码 → 单声道 → 重采样 → 测量/增益 → 编码 → `.bin`；参数解析、递归遍历、AR1 传输头、`.h` 数组、报表；`--wav` 只调增益分支 |
 | `src/bin2wav.c`（182 行） | 80 字节帧解码回 WAV；传输头自动判定、`--header-bytes` / `--loose` |
 | `src/pcm_resampler.c`（91 行）+.h | 96 抽头 Blackman 窗 sinc，直接求值（非多相表） |
-| `src/wav_writer.c`（49 行）+.h | 最小 PCM16 单声道 WAV 写出 |
+| `src/wav_writer.c`（60 行）+.h | 最小 PCM16 WAV 写出；`wav_writer_write()`（单声道包装）+ `wav_writer_write_ex()`（N 声道） |
 | `third_party/miniaudio.h` | 第三方解码库，单翻译单元引入（`MA_NO_ENGINE/DEVICE_IO/GENERATION`） |
 | `test/bins/` | 真实素材产出 53 个 `.bin` + 53 个 `.h`（Adam/Ali/ClaraV/Hope 四音色），回归基线（本地，不入库） |
 | `test/legacy/`、`test/*.wav` | 历史素材（16k/48k 立体声）与旧工具产出，交叉验证用（本地，不入库） |
@@ -49,6 +49,17 @@ Clover 提示音的两个命令行工具，客户可脱离 ffmpeg / opus 工具�
 
 读 `.bin` → 传输头判定（`--header-bytes` 给定则用之，否则自动：`size % 80 == 0` → 无头；否则找 N∈1..4 使 `(size−N) % 80 == 0`，命中即剥 N 字节并打印字节）→ 校验 `size % 80 == 0`（否则报错，`--loose` 补零容忍）→ 逐帧 `opus_decode(320)` → 16k 单声道 PCM16 WAV。
 
+**wav2bin --wav（只调增益，不改格式）**
+
+1. 解码保留源采样率与声道数（`ma_decoder_config_init(f32, 0, 0)`），不再混单声道、不重采样
+2. 在原生 PCM 上测量（`measure_and_decide`：peak 取全声道最大，RMS 把全部声道样本合并，-50 dBFS 样本门限）
+3. 同一标量增益施加到所有声道（保持声道平衡），钳位 ±1.0 并统计削波
+4. 量化用 `quant_gain_wav`（×32768 + 钳位），使 s16 源在 gain=1 时逐字节还原
+5. 写 `<outdir>/<相对路径>/<base>.wav`（PCM16，源采样率/声道）；报表行显示 `size / 时长 / rate/ch`
+6. `--header` / `--array` 与 `--wav` 互斥报错；`--analyze` 照旧只测不写
+7. 容器只能是 WAV：vendored miniaudio 的编码器 `ma_encoder_init__internal()` 只有 `ma_encoding_format_wav` 分支（flac/mp3 仅解码器）
+
+
 ## 约束与坑
 
 - **帧契约冻结**：16000/单声道/20 ms/320 样本/CBR 32 kbps/80 字节/VOIP/cplx1。任一参数改动必须同时对齐固件 `prompt_player_ops.c` 并更新双语 README。
@@ -56,7 +67,9 @@ Clover 提示音的两个命令行工具，客户可脱离 ffmpeg / opus 工具�
 - **ceiling 是硬上限，对所有增益模式生效**；未传任何增益参数时不施加（保证默认输出与旧版逐字节一致）。
 - **被 ceiling 卡住时 输出 rms = ceiling − crest**；要让 `--target-rms T` 生效需 `ceiling ≥ T + crest`。`--peak-ceiling` 默认 `-1`。
 - 削波计数在量化钳位处统计；`--no-clip` 时不写该文件、返回失败、批处理继续。
-- **`--analyze` 只测不写**（仍要解码+重采样，因为测量必须在重采样后）。
+- **`--analyze` 只测不写**（仍要解码+重采样，因为测量必须在重采样后）。注意 `walk_dir()` 里 `mkdir_p(out_path)` 必须受 `!ao->analyze` 保护，否则 `--analyze` 会把输出目录树建出来（曾把 6 个空目录造到仓库根）。
+- **`--wav` 的测量点在原生采样率/声道**（bin 路径在重采样到 16k 之后），同一素材两条路径的数字可能差 0.x dB，属预期。
+- **量化尺度分两套**：bin 路径 ×32767（帧契约基线由来，不能改）；wav 路径 ×32768+钳位（miniaudio 解码 s16 是 ÷32768，gain=1 能逐字节还原）。改任一处都要重跑回归锚点。
 - **重采样器有回归风险**：Blackman 窗映射曾写反导致带通（通带被衰减、7–9 kHz 被放大）。改它必须重跑频响测试：1k–6k 通带 / 9k@48k 混叠抑制（现行 ~78 dB）/ 12k 阻带；测稳态须跳过首尾 48 样本。
 - 重采样器是直接求值，10 s 44.1k 素材约 1 s CPU；不要用长素材做批量性能基线。
 - 目录模式失败计数非零时退出码 1；单文件失败返回 1。

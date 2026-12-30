@@ -8,3 +8,4 @@
 | # | 计划 | 状态 | 阶段 | 更新 | 摘要 |
 |---|------|------|------|------|------|
 | 01 | [提示音工具：header 改默认关 + 幅值控制与批量音量统一](01_header-flag-and-gain/plan.md) | shipped | finalized | 2026-12-30 | wav2bin 传输头改为默认不加、显式 --header 才加；bin2wav 自动判定头长度；新增 --gain/--target-rms/--peak-ceiling 与削波检测、每文件 peak/rms/crest 报表 |
+| 02 | [只调增益不改格式（--wav 模式）](02_gain-only-wav/plan.md) | shipped | finalized | 2026-12-30 | wav2bin 增加 --wav：保留源采样率/声道/位深，只施加 gain/target-rms，输出 WAV（PCM16），不编码 opus |

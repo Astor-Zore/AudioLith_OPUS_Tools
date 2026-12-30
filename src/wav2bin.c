@@ -38,6 +38,7 @@
 #include <sys/stat.h>
 #include <math.h>
 #include <errno.h>
+#include "wav_writer.h"
 
 /* pull in miniaudio as a single translation unit (decoders only) */
 #define MA_NO_ENGINE
@@ -82,6 +83,8 @@ typedef struct {
 	double	 ceiling;     /* peak ceiling in dBFS (hard cap, all gain modes) */
 	int	 no_clip;     /* fail instead of warn on clipping */
 	int	 analyze;     /* measure + report only, write nothing */
+	int	 wav_out;     /* gain-only mode: write a WAV in the source
+				* format (rate/channels) instead of an opus bin */
 } amp_opts_t;
 
 typedef struct {
@@ -96,17 +99,19 @@ typedef struct {
 	double	 rms_min, rms_max;
 } run_stats_t;
 
-/* ---- audio decode (any format -> mono float) ------------------------------ */
+/* ---- audio decode (any format -> float) ---------------------------------- */
 typedef struct {
 	float *  samples;
-	size_t   n;
+	size_t   n;      /* total samples (interleaved if channels > 1) */
 	unsigned rate;
+	unsigned channels;
 } mono_pcm_t;
 
-static int decode_any(const char *path, mono_pcm_t *out)
+static int decode_any(const char *path, int mono_mixdown, mono_pcm_t *out)
 {
 	ma_decoder_config cfg = ma_decoder_config_init(
-		ma_format_f32, 1 /*mono mixdown*/, 0 /*keep native rate*/);
+		ma_format_f32, mono_mixdown ? 1 : 0 /*0=keep source chans*/,
+		0 /*keep native rate*/);
 	ma_decoder dec;
 	ma_result   r = ma_decoder_init_file(path, &cfg, &dec);
 	if (r != MA_SUCCESS) {
@@ -115,11 +120,13 @@ static int decode_any(const char *path, mono_pcm_t *out)
 		return -1;
 	}
 
-	unsigned rate = 0;
+	unsigned rate = 0, chans = 1;
 	{
 		ma_format fmt;
 		ma_uint32 ch;
 		ma_decoder_get_data_format(&dec, &fmt, &ch, &rate, NULL, 0);
+		if (ch > 0)
+			chans = ch;
 	}
 
 	size_t cap = 1 << 20; /* grows below */
@@ -150,6 +157,7 @@ static int decode_any(const char *path, mono_pcm_t *out)
 	out->samples = buf;
 	out->n = len;
 	out->rate = rate ? rate : 48000;
+	out->channels = chans;
 	return 0;
 }
 
@@ -273,6 +281,100 @@ static double compute_gain(const amp_opts_t *ao, double peak, double rms,
 	return g_db;
 }
 
+/* ---- shared measurement / gain / quantisation helpers --------------------- */
+
+/* measure the float PCM and fill in the stats (peak/rms/crest + the gain
+ * decision).  Shared by the opus path (called on the 16 kHz resampled PCM)
+ * and the gain-only path (called on the native-rate PCM). */
+static void measure_and_decide(const float *src, size_t n,
+			       const amp_opts_t *ao, amp_stats_t *st)
+{
+	double peak = 0.0, rms = 0.0;
+	measure_pcm(src, n, &peak, &rms);
+	int limited = 0;
+	double gain_db = compute_gain(ao, peak, rms, &limited);
+
+	st->peak_db = peak > 0.0 ? 20.0 * log10(peak) : -200.0;
+	st->rms_db = rms > 0.0 ? 20.0 * log10(rms) : -200.0;
+	st->crest_db = st->peak_db - st->rms_db;
+	st->gain_db = gain_db;
+	st->limited = limited;
+	st->clipped = 0;
+}
+
+/* apply the gain, clamp to +-1.0 and quantise (the single int16 rounding) */
+static int16_t quant_gain(float s, float gain, int *clipped)
+{
+	float v = s * gain;
+	if (v > 1.0f) {
+		v = 1.0f;
+		(*clipped)++;
+	} else if (v < -1.0f) {
+		v = -1.0f;
+		(*clipped)++;
+	}
+	return (int16_t)lrintf(v * 32767.0f);
+}
+
+/* quantise for the gain-only WAV path: scale by 32768 (miniaudio decodes
+ * s16 as v/32768), so an s16 source round-trips exactly when gain == 1.
+ * The opus path keeps *32767 — that convention produced the reference
+ * bins and must not change. */
+static int16_t quant_gain_wav(float s, float gain, int *clipped)
+{
+	float v = s * gain;
+	if (v > 1.0f) {
+		v = 1.0f;
+		(*clipped)++;
+	} else if (v < -1.0f) {
+		v = -1.0f;
+		(*clipped)++;
+	}
+	long q = lrintf(v * 32768.0f);
+	if (q > 32767)
+		q = 32767;
+	if (q < -32768)
+		q = -32768;
+	return (int16_t)q;
+}
+
+/* aggregate one file's result into the batch summary */
+static void agg_stats(run_stats_t *rs, const amp_stats_t *st)
+{
+	if (!rs)
+		return;
+	/* aggregate the *output* rms (after gain) so the summary tells you
+	 * whether the batch actually landed on the target */
+	double out_rms = st->rms_db + st->gain_db;
+	if (out_rms < rs->rms_min)
+		rs->rms_min = out_rms;
+	if (out_rms > rs->rms_max)
+		rs->rms_max = out_rms;
+	rs->n_rms++;
+	if (st->limited)
+		rs->limited++;
+	if (st->clipped)
+		rs->clipped_files++;
+}
+
+/* clipping policy, shared by both output paths: 0 = carry on, -1 = reject
+ * the file (--no-clip) */
+static int clip_check(const char *label, const amp_stats_t *st,
+		      const amp_opts_t *ao)
+{
+	if (st->clipped > 0 && !ao->analyze) {
+		if (ao->no_clip) {
+			fprintf(stderr,
+				"ERROR: %s: %d samples clipped (--no-clip) — not written\n",
+				label, st->clipped);
+			return -1;
+		}
+		fprintf(stderr, "WARN: %s: %d samples clipped\n", label,
+			st->clipped);
+	}
+	return 0;
+}
+
 /* ---- encode one mono float PCM buffer to raw bin -------------------------- */
 static int encode_bin(const mono_pcm_t *pcm, const amp_opts_t *ao,
 		      uint8_t **bin_out, size_t *bin_len, amp_stats_t *st)
@@ -297,18 +399,8 @@ static int encode_bin(const mono_pcm_t *pcm, const amp_opts_t *ao,
 	/* ---- measure + decide the gain on the 16 kHz float PCM ----
 	 * (must be after resampling: Gibbs overshoot can raise the peak
 	 * above the input's, and mono mixdown can lift the level) */
-	double peak = 0.0, rms = 0.0;
-	measure_pcm(src, src_n, &peak, &rms);
-	int limited = 0;
-	double gain_db = compute_gain(ao, peak, rms, &limited);
-	float gain = (float)pow(10.0, gain_db / 20.0);
-
-	st->peak_db = peak > 0.0 ? 20.0 * log10(peak) : -200.0;
-	st->rms_db = rms > 0.0 ? 20.0 * log10(rms) : -200.0;
-	st->crest_db = st->peak_db - st->rms_db;
-	st->gain_db = gain_db;
-	st->limited = limited;
-	st->clipped = 0;
+	measure_and_decide(src, src_n, ao, st);
+	float gain = (float)pow(10.0, st->gain_db / 20.0);
 
 	size_t n_frames = (src_n + FRAME_SAMPLES - 1) / FRAME_SAMPLES;
 	uint8_t *bin = malloc(n_frames * FRAME_BYTES);
@@ -338,15 +430,8 @@ static int encode_bin(const mono_pcm_t *pcm, const amp_opts_t *ao,
 			have = FRAME_SAMPLES;
 		for (size_t i = 0; i < have; i++) {
 			/* gain applied here, before the single int16 quantisation */
-			float v = src[f * FRAME_SAMPLES + i] * gain;
-			if (v > 1.0f) {
-				v = 1.0f;
-				st->clipped++;
-			} else if (v < -1.0f) {
-				v = -1.0f;
-				st->clipped++;
-			}
-			frame[i] = (int16_t)lrintf(v * 32767.0f);
+			frame[i] = quant_gain(src[f * FRAME_SAMPLES + i], gain,
+					      &st->clipped);
 		}
 		memset(frame + have, 0, sizeof(int16_t) * (FRAME_SAMPLES - have));
 
@@ -457,13 +542,80 @@ static int mkdir_p(const char *path)
 }
 
 /* convert one input file; returns 0 ok */
+/* gain-only mode (--wav): keep the source sample rate and channel count,
+ * apply the gain and write a PCM16 WAV.  No resampling, no opus, no
+ * transport header. */
+static int convert_gain_wav(const char *in_path, const char *out_dir,
+			    const char *rel_name, const char *label,
+			    const amp_opts_t *ao, run_stats_t *rs)
+{
+	mono_pcm_t pcm;
+	if (decode_any(in_path, 0 /*keep source channels*/, &pcm) != 0)
+		return -1;
+
+	amp_stats_t st;
+	memset(&st, 0, sizeof(st));
+	measure_and_decide(pcm.samples, pcm.n, ao, &st);
+	float gain = (float)pow(10.0, st.gain_db / 20.0);
+
+	size_t n_frames = pcm.n / pcm.channels;
+	int16_t *out = malloc((pcm.n ? pcm.n : 1) * sizeof(int16_t));
+	if (!out) {
+		free(pcm.samples);
+		return -1;
+	}
+	for (size_t i = 0; i < n_frames * pcm.channels; i++)
+		out[i] = quant_gain_wav(pcm.samples[i], gain, &st.clipped);
+	free(pcm.samples);
+
+	char base[512];
+	snprintf(base, sizeof(base), "%s", rel_name);
+	char *dot = strrchr(base, '.');
+	if (dot)
+		*dot = '\0';
+
+	char wav_path[2048];
+	snprintf(wav_path, sizeof(wav_path), "%s/%s.wav", out_dir, base);
+
+	printf("%-30s -> %-30s %7zu B %5.2fs %5uHz/%uch  peak %6.2f -> %6.2f"
+	       "  rms %6.2f -> %6.2f  crest %5.2f  gain %+6.2f%s  clip %d%s\n",
+	       label, base, n_frames * pcm.channels * 2,
+	       pcm.rate ? (double)n_frames / pcm.rate : 0.0, pcm.rate,
+	       pcm.channels, st.peak_db, st.peak_db + st.gain_db, st.rms_db,
+	       st.rms_db + st.gain_db, st.crest_db, st.gain_db,
+	       st.limited ? "(lim)" : "", st.clipped,
+	       ao->analyze ? "  [analyze]" : "");
+
+	agg_stats(rs, &st);
+	if (clip_check(label, &st, ao) != 0) {
+		free(out);
+		return -1;
+	}
+	if (ao->analyze) {
+		free(out);
+		return 0;
+	}
+
+	int rc = wav_writer_write_ex(wav_path, pcm.rate, pcm.channels, out,
+				     n_frames);
+	if (rc != 0)
+		fprintf(stderr, "ERROR: cannot write %s\n", wav_path);
+	free(out);
+	return rc;
+}
+
+/* convert one input file; returns 0 ok */
 static int convert_one(const char *in_path, const char *out_dir,
 		       const char *rel_name, const char *label,
 		       const hdr_opts_t *ho,
 		       const amp_opts_t *ao, run_stats_t *rs)
 {
+	if (ao->wav_out)
+		return convert_gain_wav(in_path, out_dir, rel_name, label, ao,
+					rs);
+
 	mono_pcm_t pcm;
-	if (decode_any(in_path, &pcm) != 0)
+	if (decode_any(in_path, 1 /*mono mixdown*/, &pcm) != 0)
 		return -1;
 
 	uint8_t *raw = NULL;
@@ -501,32 +653,12 @@ static int convert_one(const char *in_path, const char *out_dir,
 	       ho->emit_array ? "  +array" : "",
 	       ao->analyze ? "  [analyze]" : "");
 
-	if (rs) {
-		/* aggregate the *output* rms (after gain) so the summary tells you
-		 * whether the batch actually landed on the target */
-		double out_rms = st.rms_db + st.gain_db;
-		if (out_rms < rs->rms_min)
-			rs->rms_min = out_rms;
-		if (out_rms > rs->rms_max)
-			rs->rms_max = out_rms;
-		rs->n_rms++;
-		if (st.limited)
-			rs->limited++;
-		if (st.clipped)
-			rs->clipped_files++;
-	}
+	agg_stats(rs, &st);
 
 	/* ---- warnings ---- */
-	if (st.clipped > 0 && !ao->analyze) {
-		if (ao->no_clip) {
-			fprintf(stderr,
-				"ERROR: %s: %d samples clipped (--no-clip) — not written\n",
-				label, st.clipped);
-			free(raw);
-			return -1;
-		}
-		fprintf(stderr, "WARN: %s: %d samples clipped\n", label,
-			st.clipped);
+	if (clip_check(label, &st, ao) != 0) {
+		free(raw);
+		return -1;
 	}
 	if (!use_hdr && (long)raw_len < ho->threshold && !ao->analyze)
 		fprintf(stderr,
@@ -605,7 +737,8 @@ static int walk_dir(const char *in_root, const char *out_root,
 		if (S_ISDIR(st.st_mode)) {
 			snprintf(out_path, sizeof(out_path), "%s/%s",
 				 out_root, ent->d_name);
-			mkdir_p(out_path);
+			if (!ao->analyze)
+				mkdir_p(out_path);
 			char sub[2048];
 			if (rel_prefix && *rel_prefix)
 				snprintf(sub, sizeof(sub), "%s/%s",
@@ -642,7 +775,8 @@ static void usage(const char *argv0)
 	    "alith_opus_wav2bin — prompt sound maker (any audio -> MCU Opus .bin)\n\n"
 	    "USAGE:\n"
 	    "  %s -i <file|dir> -o <out_dir> [options]\n"
-	    "  %s -i <file|dir> --analyze [options]   (measure only, writes nothing)\n\n"
+	    "  %s -i <file|dir> --analyze [options]   (measure only, writes nothing)\n"
+	    "  %s -i <file|dir> -o <out_dir> --wav [options]  (gain only, keep format)\n\n"
 	    "Device contract (fixed, matches the MCU prompt player):\n"
 	    "  16000 Hz / mono / 20 ms frames / CBR 32 kbps / VOIP / cplx 1\n"
 	    "  -> raw concatenated Opus frames, exactly %d bytes each.\n\n"
@@ -672,7 +806,11 @@ static void usage(const char *argv0)
 	    "  --peak-ceiling <dBFS>  hard peak ceiling for every gain mode,\n"
 	    "                         default %.1f dBFS (only applied when a gain\n"
 	    "                         mode is requested)\n"
-	    "  --no-clip              fail (and write nothing) if any sample clips\n\n"
+	    "  --no-clip              fail (and write nothing) if any sample clips\n"
+	    "  --wav                  gain-only mode: write a PCM16 WAV with the\n"
+	    "                         source sample rate and channel count instead\n"
+	    "                         of an opus bin (no resample, no encode;\n"
+	    "                         cannot be combined with --header / --array)\n\n"
 	    "AR1 TRANSPORT RULE (why the payload exists):\n"
 	    "  Prompt .bin files are pushed to the persist partition and synced to\n"
 	    "  the MCU over SPI by the AR1 file-sync service. Files smaller than\n"
@@ -680,7 +818,8 @@ static void usage(const char *argv0)
 	    "  strips, so the MCU /tmp file is the raw bin. The byte values are\n"
 	    "  meaningless. Without --header the tool prints a warning for small\n"
 	    "  bins so the requirement is not forgotten.\n",
-	    argv0, argv0, FRAME_BYTES, DEFAULT_THRESHOLD, DEFAULT_CEILING);
+	    argv0, argv0, argv0, FRAME_BYTES, DEFAULT_THRESHOLD,
+	    DEFAULT_CEILING);
 }
 
 int main(int argc, char **argv)
@@ -696,7 +835,8 @@ int main(int argc, char **argv)
 			 .target_rms = 0.0,
 			 .ceiling = DEFAULT_CEILING,
 			 .no_clip = 0,
-			 .analyze = 0};
+			 .analyze = 0,
+			 .wav_out = 0};
 	int saw_gain = 0, saw_target = 0, saw_thr = 0;
 
 	for (int i = 1; i < argc; i++) {
@@ -760,6 +900,8 @@ int main(int argc, char **argv)
 					" value (e.g. -1)\n");
 				return 1;
 			}
+		} else if (!strcmp(argv[i], "--wav")) {
+			ao.wav_out = 1;
 		} else if (!strcmp(argv[i], "-h") ||
 			   !strcmp(argv[i], "--help")) {
 			usage(argv[0]);
@@ -777,6 +919,12 @@ int main(int argc, char **argv)
 	}
 	if (saw_thr && !ho.do_header) {
 		fprintf(stderr, "ERROR: --header-threshold requires --header\n");
+		return 1;
+	}
+	if (ao.wav_out && (ho.do_header || ho.emit_array)) {
+		fprintf(stderr,
+			"ERROR: --wav (gain-only) cannot be combined with"
+			" --header / --array\n");
 		return 1;
 	}
 	if (!in_path || (!out_dir && !ao.analyze)) {

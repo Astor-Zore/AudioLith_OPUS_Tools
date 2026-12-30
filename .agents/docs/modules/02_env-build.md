@@ -26,10 +26,12 @@ updated: 2026-12-30
         [--gain <x|NdB>] [--target-rms <dBFS>] [--peak-ceiling <dBFS>]
         [--no-clip] [--analyze] [-h]
 ./build/alith_opus_wav2bin -i <文件|目录> --analyze [options]   # 只测不写，-o 可省
+./build/alith_opus_wav2bin -i <文件|目录> -o <输出目录> --wav [options]  # 只调增益，保源采样率/声道，输出 wav
 ./build/alith_opus_bin2wav -i <prompt.bin> -o <out.wav> [--header-bytes N] [--loose]
 ```
 
 传输头默认关，`--header 0xae86` 显式开；`bin2wav` 自动判定头长度。
+`--wav` 与 `--header` / `--array` 互斥。
 
 ## 烧录 / 上机
 
@@ -44,6 +46,7 @@ updated: 2026-12-30
 - 帧对齐检查：`stat -c%s x.bin` 必须 `% 80 == 0`（默认不加头，必为 80 整数倍）
 - 传输头判定：只有 `--header` 给了且裸帧 `< 1800` 字节才加（`--header-threshold` 可改）
 - 幅值对比：`--analyze` 打 peak/rms/crest 报表，不写文件；批量汇总含 rms 极差与 ceiling-limited 数
+- 只调增益：`--wav --gain 1` 对 wav 源应逐字节还原（PCM 完全一致）；`ffprobe` 确认采样率/声道/位深与源一致
 
 ## 仓库外路径（不入库）
 
