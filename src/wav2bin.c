@@ -458,7 +458,8 @@ static int mkdir_p(const char *path)
 
 /* convert one input file; returns 0 ok */
 static int convert_one(const char *in_path, const char *out_dir,
-		       const char *rel_name, const hdr_opts_t *ho,
+		       const char *rel_name, const char *label,
+		       const hdr_opts_t *ho,
 		       const amp_opts_t *ao, run_stats_t *rs)
 {
 	mono_pcm_t pcm;
@@ -492,7 +493,7 @@ static int convert_one(const char *in_path, const char *out_dir,
 	/* ---- report (always printed, also in --analyze) ---- */
 	printf("%-30s -> %-30s %6zu B (%3zu fr)  peak %6.2f -> %6.2f  rms"
 	       " %6.2f -> %6.2f  crest %5.2f  gain %+6.2f%s  clip %d%s%s%s\n",
-	       rel_name, base, out_len, raw_len / FRAME_BYTES,
+	       label, base, out_len, raw_len / FRAME_BYTES,
 	       st.peak_db, st.peak_db + st.gain_db,
 	       st.rms_db, st.rms_db + st.gain_db, st.crest_db,
 	       st.gain_db, st.limited ? "(lim)" : "", st.clipped,
@@ -520,18 +521,18 @@ static int convert_one(const char *in_path, const char *out_dir,
 		if (ao->no_clip) {
 			fprintf(stderr,
 				"ERROR: %s: %d samples clipped (--no-clip) — not written\n",
-				rel_name, st.clipped);
+				label, st.clipped);
 			free(raw);
 			return -1;
 		}
-		fprintf(stderr, "WARN: %s: %d samples clipped\n", rel_name,
+		fprintf(stderr, "WARN: %s: %d samples clipped\n", label,
 			st.clipped);
 	}
 	if (!use_hdr && (long)raw_len < ho->threshold && !ao->analyze)
 		fprintf(stderr,
 			"WARN: %s: raw %zu B < %ld — AR1 file-sync needs the"
 			" transport payload; pass --header 0xae86\n",
-			rel_name, raw_len, ho->threshold);
+			label, raw_len, ho->threshold);
 
 	if (ao->analyze) {
 		free(raw);
@@ -582,6 +583,7 @@ static int is_audio_ext(const char *name)
 }
 
 static int walk_dir(const char *in_root, const char *out_root,
+		    const char *rel_prefix,
 		    const hdr_opts_t *ho, const amp_opts_t *ao,
 		    run_stats_t *rs, int *converted, int *failed)
 {
@@ -604,11 +606,25 @@ static int walk_dir(const char *in_root, const char *out_root,
 			snprintf(out_path, sizeof(out_path), "%s/%s",
 				 out_root, ent->d_name);
 			mkdir_p(out_path);
-			walk_dir(in_path, out_path, ho, ao, rs, converted,
-				 failed);
+			char sub[2048];
+			if (rel_prefix && *rel_prefix)
+				snprintf(sub, sizeof(sub), "%s/%s",
+					 rel_prefix, ent->d_name);
+			else
+				snprintf(sub, sizeof(sub), "%s", ent->d_name);
+			walk_dir(in_path, out_path, sub, ho, ao, rs,
+				 converted, failed);
 		} else if (is_audio_ext(ent->d_name)) {
-			if (convert_one(in_path, out_root, ent->d_name, ho, ao,
-					rs) == 0)
+			/* keep the subdirectory in the label: several voices
+			 * share the same file names */
+			char rel[2048];
+			if (rel_prefix && *rel_prefix)
+				snprintf(rel, sizeof(rel), "%s/%s", rel_prefix,
+					 ent->d_name);
+			else
+				snprintf(rel, sizeof(rel), "%s", ent->d_name);
+			if (convert_one(in_path, out_root, ent->d_name, rel, ho,
+					ao, rs) == 0)
 				(*converted)++;
 			else
 				(*failed)++;
@@ -778,7 +794,7 @@ int main(int argc, char **argv)
 			mkdir_p(out_dir);
 		const char *base = strrchr(in_path, '/');
 		base = base ? base + 1 : in_path;
-		return convert_one(in_path, out_dir, base, &ho, &ao, &rs) ==
+		return convert_one(in_path, out_dir, base, base, &ho, &ao, &rs) ==
 				       0
 			       ? 0
 			       : 1;
@@ -787,7 +803,7 @@ int main(int argc, char **argv)
 	int converted = 0, failed = 0;
 	if (!ao.analyze)
 		mkdir_p(out_dir);
-	walk_dir(in_path, out_dir, &ho, &ao, &rs, &converted, &failed);
+	walk_dir(in_path, out_dir, "", &ho, &ao, &rs, &converted, &failed);
 	if (rs.n_rms > 0)
 		printf("\ndone: %d ok, %d failed | rms %.2f .. %.2f dBFS"
 		       " (spread %.2f) | ceiling-limited %d | clipped %d\n",
