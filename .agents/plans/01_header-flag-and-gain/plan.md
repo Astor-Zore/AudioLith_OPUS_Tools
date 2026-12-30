@@ -1,6 +1,6 @@
 ---
 name: 提示音工具：header 改默认关 + 幅值控制与批量音量统一
-status: in-progress
+status: shipped
 stage: finalized
 created: 2026-12-30
 updated: 2026-12-30
@@ -23,16 +23,16 @@ summary: wav2bin 传输头改为默认不加、显式 --header 才加；bin2wav 
 
 ## 实施步骤
 
-- [ ] `src/wav2bin.c`：`hdr_opts_t` 改语义 —— `do_header` 默认 0；新增 `header_len`（由 `--header 0xae86` 解析出，允许 1..4 字节）；`--header-threshold` 缺省 1800；给 `--header-threshold` 但无 `--header` → 报错退出
-- [ ] `src/wav2bin.c`：幅值参数解析 —— `--gain <倍率|dB>`（无后缀=倍率，带 `dB`=分贝）、`--target-rms <dBFS>`、`--peak-ceiling <dBFS>`（三者均接受可选 `dB`/`dBFS` 后缀）；`--gain` 与 `--target-rms` 互斥，同时给报错
-- [ ] `src/wav2bin.c`：增益应用点 —— 重采样后、量化前（现 `encode_bin` 的 `src[0..src_n)` 处），float 域乘增益；先测 peak（全段）、rms（去静音：|x| < -50 dBFS 的样本排除）
-- [ ] `src/wav2bin.c`：`--target-rms` 增益公式 `gain = min(target_rms - rms, ceiling - peak)`，被 ceiling 卡住时报表标注
-- [ ] `src/wav2bin.c`：削波统计（钳位处计数），`>0` 打 WARN；`--no-clip` 时不写该文件、计入 failed、批处理继续
-- [ ] `src/wav2bin.c`：报表行加 peak / rms / crest / gain / clip 列；新增 `--analyze`（只测量打印，不编码不写盘，`-o` 可省；若同时给了增益参数则打印**将要**施加的 gain 与 ceiling-limited 标记，批处理末尾给汇总：文件数 / rms 极差 / ceiling-limited 计数）
-- [ ] `src/bin2wav.c`：删 `--strip-2`；默认自动判定（`size%80==0` → 无头；否则找 N∈1..4 使 `(size-N)%80==0` → 剥 N 字节并打印）；`--header-bytes N` 显式覆盖（`0` 关自动判定）
-- [ ] 回归锚点：新二进制用 `--header 0xae86 --header-threshold 1800 --gain 1` 跑 `test/bins` 同源素材，输出应与现有 `test/bins/*.bin` **逐字节一致**
-- [ ] 交叉验证：新 `bin2wav` 自动判定解 `test/bins` 全部 53 个 bin（含带头 2 个）+ 旧 `opus_bin_cvt` 产物，全部成功
-- [ ] 文档回写：`README_zh.md` / `README_en.md`（参数表 + AR1 章节 + 新增幅值章节）、`.agents/docs/modules/03_opus-convert.md`、`02_env-build.md`（运行参数）、`AGENTS.md` §4 硬规则 2
+- [x] `src/wav2bin.c`：`hdr_opts_t` 改语义 —— `do_header` 默认 0；新增 `header_len`（由 `--header 0xae86` 解析出，允许 1..4 字节）；`--header-threshold` 缺省 1800；给 `--header-threshold` 但无 `--header` → 报错退出
+- [x] `src/wav2bin.c`：幅值参数解析 —— `--gain <倍率|dB>`（无后缀=倍率，带 `dB`=分贝）、`--target-rms <dBFS>`、`--peak-ceiling <dBFS>`（三者均接受可选 `dB`/`dBFS` 后缀）；`--gain` 与 `--target-rms` 互斥，同时给报错
+- [x] `src/wav2bin.c`：增益应用点 —— 重采样后、量化前（现 `encode_bin` 的 `src[0..src_n)` 处），float 域乘增益；先测 peak（全段）、rms（去静音：|x| < -50 dBFS 的样本排除）
+- [x] `src/wav2bin.c`：`--target-rms` 增益公式 `gain = min(target_rms - rms, ceiling - peak)`，被 ceiling 卡住时报表标注
+- [x] `src/wav2bin.c`：削波统计（钳位处计数），`>0` 打 WARN；`--no-clip` 时不写该文件、计入 failed、批处理继续
+- [x] `src/wav2bin.c`：报表行加 peak / rms / crest / gain / clip 列；新增 `--analyze`（只测量打印，不编码不写盘，`-o` 可省；若同时给了增益参数则打印**将要**施加的 gain 与 ceiling-limited 标记，批处理末尾给汇总：文件数 / rms 极差 / ceiling-limited 计数）
+- [x] `src/bin2wav.c`：删 `--strip-2`；默认自动判定（`size%80==0` → 无头；否则找 N∈1..4 使 `(size-N)%80==0` → 剥 N 字节并打印）；`--header-bytes N` 显式覆盖（`0` 关自动判定）
+- [x] 回归锚点：新二进制用 `--header 0xae86 --header-threshold 1800 --gain 1` 跑 `test/bins` 同源素材，输出应与现有 `test/bins/*.bin` **逐字节一致**
+- [x] 交叉验证：新 `bin2wav` 自动判定解 `test/bins` 全部 53 个 bin（含带头 2 个）+ 旧 `opus_bin_cvt` 产物，全部成功
+- [x] 文档回写：`README_zh.md` / `README_en.md`（参数表 + AR1 章节 + 新增幅值章节）、`.agents/docs/modules/03_opus-convert.md`、`02_env-build.md`（运行参数）、`AGENTS.md` §4 硬规则 2
 
 ## 决策与权衡
 
@@ -88,16 +88,22 @@ summary: wav2bin 传输头改为默认不加、显式 --header 才加；bin2wav 
 
 ## 验收
 
-- [ ] `--gain 1 --header 0xae86 --header-threshold 1800` 对同源素材输出与现有 `test/bins` 逐字节一致
-- [ ] 默认（无 `--header`）产出全部 `size % 80 == 0`，且 raw < 1800 时有 WARN
-- [ ] `bin2wav` 无参数解 `test/bins` 全部 53 个 bin 成功（含 2 个带头的）
-- [ ] `--header-bytes 0` 对带头文件按无头处理并报错（可预期）
-- [ ] `--gain +6dB` / `--gain 1.5` 等价（误差 < 0.01 dB）
-- [ ] `--target-rms -20` 批量后各文件 RMS 落在 -20 ± 0.3 dB（除 ceiling-limited）
-- [ ] 削波：构造过载素材 → 默认 WARN + clip 计数正确；`--no-clip` 返回非零且不写文件
-- [ ] `--analyze` 不产生任何输出文件，且与正式跑时的 gain 预测值一致（同参数下）
-- [ ] 文档三处（README 双语 + 模块手册 + AGENTS.md 硬规则）同步
+- [x] `--gain 1 --header 0xae86 --header-threshold 1800` 对同源素材输出与现有 `test/bins` 逐字节一致
+- [x] 默认（无 `--header`）产出全部 `size % 80 == 0`，且 raw < 1800 时有 WARN
+- [x] `bin2wav` 无参数解 `test/bins` 全部 53 个 bin 成功（含 2 个带头的）
+- [x] `--header-bytes 0` 对带头文件按无头处理并报错（可预期）
+- [x] `--gain +6dB` / `--gain 1.5` 等价（误差 < 0.01 dB）
+- [x] `--target-rms -20` 批量后各文件 RMS 落在 -20 ± 0.3 dB（除 ceiling-limited）
+- [x] 削波：构造过载素材 → 默认 WARN + clip 计数正确；`--no-clip` 返回非零且不写文件
+- [x] `--analyze` 不产生任何输出文件，且与正式跑时的 gain 预测值一致（同参数下）
+- [x] 文档三处（README 双语 + 模块手册 + AGENTS.md 硬规则）同步
 
 ## 结果（完成后回写 docs 模块手册）
 
-（未开始）
+- 实施：`src/wav2bin.c`（798 行）、`src/bin2wav.c`（182 行）改完，`make` 零警告通过
+- 验收：见 `docs/cases/01_header-gain-acceptance/test_result.md`（coverage 10/10，全部通过）
+- 回归锚点：`--header 0xae86 --header-threshold 1800 --gain 1` 对 53 个素材产出与 `test/bins/*.bin` 逐字节一致
+- 默认不加头：53/53 满足 `size % 80 == 0`，2 个小文件打 WARN
+- `--target-rms -20 --peak-ceiling -1`：编码前 rms 极差 0.35 dB，2 个 ceiling-limited；解码回 WAV 后 -21.15..-19.07（有损编码 ±1 dB，已写进 README FAQ）
+- 文档回写：README_zh/en、`.agents/docs/modules/` 三份、`AGENTS.md` §2/§4、`docs/cases/01_*`
+- 遗留：AR1 实机播放验证仍未做（4 个 bin 已推过，结果未记录）

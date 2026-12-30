@@ -6,4 +6,4 @@
 
 | # | 用例 | 状态 | 更新 | 功能覆盖率 | 总结 |
 |---|------|------|------|-----------|------|
-| - | （暂无） | - | - | - | - |
+| 01 | [header 默认关 + 幅值控制验收](01_header-gain-acceptance/test_result.md) | passed | 2026-12-30 | 10/10 | plan 01 的验收：默认不加头、旧行为逐字节回归、bin2wav 自动判定、target-rms/ceiling/削波/analyze |

@@ -22,9 +22,14 @@ updated: 2026-12-30
 
 ```
 ./build/alith_opus_wav2bin -i <文件|目录> -o <输出目录>
-        [--no-header] [--threshold N] [--header-hex AABB] [--array] [-h]
-./build/alith_opus_bin2wav -i <prompt.bin> -o <out.wav> [--strip-2] [--loose]
+        [--header <hex>] [--header-threshold N] [--array]
+        [--gain <x|NdB>] [--target-rms <dBFS>] [--peak-ceiling <dBFS>]
+        [--no-clip] [--analyze] [-h]
+./build/alith_opus_wav2bin -i <文件|目录> --analyze [options]   # 只测不写，-o 可省
+./build/alith_opus_bin2wav -i <prompt.bin> -o <out.wav> [--header-bytes N] [--loose]
 ```
+
+传输头默认关，`--header 0xae86` 显式开；`bin2wav` 自动判定头长度。
 
 ## 烧录 / 上机
 
@@ -36,8 +41,9 @@ updated: 2026-12-30
 ## 调试 / 验证
 
 - 往返验证：`alith_opus_wav2bin -i x.wav -o out/` → `alith_opus_bin2wav -i out/x.bin -o check.wav`（听感对比；opus 有损 + 固定 6.5 ms 延迟，不逐样本比）
-- 帧对齐检查：`stat -c%s x.bin` 必须 `% 80 == 0`
-- 传输头判定：bin `< 1800` 字节才加 2 字节头
+- 帧对齐检查：`stat -c%s x.bin` 必须 `% 80 == 0`（默认不加头，必为 80 整数倍）
+- 传输头判定：只有 `--header` 给了且裸帧 `< 1800` 字节才加（`--header-threshold` 可改）
+- 幅值对比：`--analyze` 打 peak/rms/crest 报表，不写文件；批量汇总含 rms 极差与 ceiling-limited 数
 
 ## 仓库外路径（不入库）
 

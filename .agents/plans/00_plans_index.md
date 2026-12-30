@@ -7,4 +7,4 @@
 
 | # | 计划 | 状态 | 阶段 | 更新 | 摘要 |
 |---|------|------|------|------|------|
-| 01 | [提示音工具：header 改默认关 + 幅值控制与批量音量统一](01_header-flag-and-gain/plan.md) | in-progress | finalized | 2026-12-30 | wav2bin 传输头改为默认不加、显式 --header 才加；bin2wav 自动判定头长度；新增 --gain/--target-rms/--peak-ceiling 与削波检测、每文件 peak/rms/crest 报表 |
+| 01 | [提示音工具：header 改默认关 + 幅值控制与批量音量统一](01_header-flag-and-gain/plan.md) | shipped | finalized | 2026-12-30 | wav2bin 传输头改为默认不加、显式 --header 才加；bin2wav 自动判定头长度；新增 --gain/--target-rms/--peak-ceiling 与削波检测、每文件 peak/rms/crest 报表 |

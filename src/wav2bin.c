@@ -8,12 +8,23 @@
  *   - VOIP application, complexity 1, VBR/FEC/DTX off
  *   - final partial frame is zero-padded so file size is always N * 80
  *
- * Transport header (AR1 SPI file-sync rule):
- *   bins smaller than --threshold (default 1800) bytes get a 2-byte dummy
- *   payload (default 0xAE 0x86) prepended. The AR1 transport strips this
- *   payload before the file lands in the MCU's /tmp, so the device never
- *   sees it. Use --no-header to disable, --threshold N to change the size
- *   cutoff, --header-hex AABB to change the magic.
+ * Transport header (AR1 SPI file-sync rule) — OFF by default:
+ *   `--header <hex>` (1..4 bytes, e.g. 0xae86) prepends that payload when
+ *   the raw bin is smaller than `--header-threshold` (default 1800, strictly
+ *   less). The AR1 transport strips the payload before the file lands in the
+ *   MCU's /tmp, so the device never sees it; the byte values are meaningless.
+ *   Without `--header` the output is always the plain frame contract
+ *   (size % 80 == 0). A warning is printed when a small bin is emitted
+ *   without the payload.
+ *
+ * Amplitude (applied to the float PCM after resampling, before the single
+ * int16 quantisation — Opus bitstreams have no gain field, so it can only be
+ * done here):
+ *   `--gain <x|NdB>`      fixed gain (bare number = multiplier)
+ *   `--target-rms <dBFS>` per-file gain so the silence-gated RMS hits target
+ *   `--peak-ceiling <dBFS>` hard peak ceiling for every gain mode (default -1)
+ *   `--no-clip`           fail instead of warn when samples clip
+ *   `--analyze`           measure + report only, write nothing
  *
  * Array mode (--array): additionally emit a C header file with the *raw*
  * frames as a const byte array (no transport header — compiled-in arrays
@@ -22,6 +33,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <dirent.h>
 #include <sys/stat.h>
 #include <math.h>
@@ -48,15 +60,41 @@
 #define FRAME_BYTES     (DEV_BITRATE * FRAME_MS / 8 / 1000) /* 80 */
 
 #define DEFAULT_THRESHOLD 1800
-#define DEFAULT_HEADER    {0xAE, 0x86}
+#define DEFAULT_CEILING   (-1.0) /* dBFS, peak ceiling for gain modes */
+#define MAX_HEADER_BYTES  4
+#define SILENCE_GATE_DB   (-50.0) /* samples below this are ignored for RMS */
 
-/* ---- option block -------------------------------------------------------- */
+/* ---- option blocks ------------------------------------------------------- */
 typedef struct {
-	int	 do_header;   /* 0: never prepend */
+	int	 do_header;   /* 0 = default: never prepend (--header enables) */
 	long	 threshold;   /* prepend if raw bin size < threshold */
-	uint8_t header[2];
+	uint8_t header[MAX_HEADER_BYTES];
+	int	 header_len;  /* 1..4 */
 	int	 emit_array;  /* also emit .h array file */
 } hdr_opts_t;
+
+enum { AMP_NONE = 0, AMP_GAIN = 1, AMP_TARGET_RMS = 2 };
+
+typedef struct {
+	int	 mode;        /* AMP_NONE / AMP_GAIN / AMP_TARGET_RMS */
+	double	 gain_db;     /* AMP_GAIN: fixed gain */
+	double	 target_rms;  /* AMP_TARGET_RMS: target RMS in dBFS */
+	double	 ceiling;     /* peak ceiling in dBFS (hard cap, all gain modes) */
+	int	 no_clip;     /* fail instead of warn on clipping */
+	int	 analyze;     /* measure + report only, write nothing */
+} amp_opts_t;
+
+typedef struct {
+	double	 peak_db, rms_db, crest_db;
+	double	 gain_db;
+	int	 clipped;     /* samples clamped at +-1.0 */
+	int	 limited;     /* gain was capped by the ceiling */
+} amp_stats_t;
+
+typedef struct {
+	int	 converted, failed, limited, clipped_files;
+	double	 rms_min, rms_max;
+} run_stats_t;
 
 /* ---- audio decode (any format -> mono float) ------------------------------ */
 typedef struct {
@@ -115,9 +153,129 @@ static int decode_any(const char *path, mono_pcm_t *out)
 	return 0;
 }
 
+/* ---- option parsing helpers ---------------------------------------------- */
+
+/* parse a dBFS value: "-20" / "-20dB" / "-20dBFS" all accepted */
+static int parse_db(const char *s, double *out)
+{
+	char buf[64];
+	size_t n = strlen(s);
+	const char *end = s + n;
+
+	if (n >= 4 && !strcasecmp(end - 4, "dbfs"))
+		end -= 4;
+	else if (n >= 2 && !strcasecmp(end - 2, "db"))
+		end -= 2;
+
+	size_t k = (size_t)(end - s);
+	if (k == 0 || k >= sizeof(buf))
+		return -1;
+	memcpy(buf, s, k);
+	buf[k] = '\0';
+
+	char *ep = NULL;
+	double v = strtod(buf, &ep);
+	if (!ep || *ep)
+		return -1;
+	*out = v;
+	return 0;
+}
+
+/* --gain: bare number = linear multiplier (>0), "dB" suffix = decibels */
+static int parse_gain(const char *s, double *gain_db)
+{
+	size_t n = strlen(s);
+	if ((n >= 4 && !strcasecmp(s + n - 4, "dbfs")) ||
+	    (n >= 2 && !strcasecmp(s + n - 2, "db"))) {
+		double v;
+		if (parse_db(s, &v) != 0)
+			return -1;
+		*gain_db = v;
+		return 0;
+	}
+
+	char *ep = NULL;
+	double m = strtod(s, &ep);
+	if (!ep || *ep || !(m > 0.0))
+		return -1;
+	*gain_db = 20.0 * log10(m);
+	return 0;
+}
+
+/* --header: 1..4 hex bytes, optional 0x prefix. returns byte count or -1 */
+static int parse_hex_bytes(const char *s, uint8_t *out, int max)
+{
+	if (s[0] == '0' && (s[1] == 'x' || s[1] == 'X'))
+		s += 2;
+	size_t n = strlen(s);
+	if (n == 0 || n % 2 != 0 || (int)(n / 2) > max)
+		return -1;
+	for (size_t i = 0; i < n; i += 2) {
+		char h[3] = {s[i], s[i + 1], '\0'};
+		char *ep = NULL;
+		long v = strtol(h, &ep, 16);
+		if (!ep || *ep)
+			return -1;
+		out[i / 2] = (uint8_t)v;
+	}
+	return (int)(n / 2);
+}
+
+/* ---- amplitude measurement / gain decision -------------------------------- */
+
+/* peak over the whole buffer; RMS over non-silent samples only
+ * (|x| < -50 dBFS excluded, so leading/trailing silence does not drag the
+ * RMS down and cause an over-boost) */
+static void measure_pcm(const float *x, size_t n, double *peak_out,
+			double *rms_out)
+{
+	const double gate = pow(10.0, SILENCE_GATE_DB / 20.0);
+	double peak = 0.0, s2 = 0.0;
+	size_t act = 0;
+
+	for (size_t i = 0; i < n; i++) {
+		double a = fabs((double)x[i]);
+		if (a > peak)
+			peak = a;
+		if (a >= gate) {
+			s2 += (double)x[i] * (double)x[i];
+			act++;
+		}
+	}
+	*peak_out = peak;
+	*rms_out = act ? sqrt(s2 / (double)act) : 0.0;
+}
+
+/* gain in dB for this file; the ceiling is a hard cap for every gain mode
+ * (AMP_NONE returns 0 without touching anything, so the default output is
+ * unchanged). *limited is set when the ceiling won. */
+static double compute_gain(const amp_opts_t *ao, double peak, double rms,
+			   int *limited)
+{
+	*limited = 0;
+	if (ao->mode == AMP_NONE)
+		return 0.0;
+
+	double g_db;
+	if (ao->mode == AMP_GAIN) {
+		g_db = ao->gain_db;
+	} else {
+		double rms_db = rms > 0.0 ? 20.0 * log10(rms) : -200.0;
+		g_db = ao->target_rms - rms_db;
+	}
+
+	double peak_db = peak > 0.0 ? 20.0 * log10(peak) : -200.0;
+	double cap = ao->ceiling - peak_db;
+	if (g_db > cap) {
+		g_db = cap;
+		*limited = 1;
+	}
+	return g_db;
+}
+
 /* ---- encode one mono float PCM buffer to raw bin -------------------------- */
-static int encode_bin(const mono_pcm_t *pcm, uint8_t **bin_out,
-		      size_t *bin_len)
+static int encode_bin(const mono_pcm_t *pcm, const amp_opts_t *ao,
+		      uint8_t **bin_out, size_t *bin_len, amp_stats_t *st)
 {
 	float *pcm16k = NULL;
 	size_t n16 = 0;
@@ -135,6 +293,22 @@ static int encode_bin(const mono_pcm_t *pcm, uint8_t **bin_out,
 	}
 	const float *src = pcm16k ? pcm16k : pcm->samples;
 	size_t src_n = pcm16k ? n16 : pcm->n;
+
+	/* ---- measure + decide the gain on the 16 kHz float PCM ----
+	 * (must be after resampling: Gibbs overshoot can raise the peak
+	 * above the input's, and mono mixdown can lift the level) */
+	double peak = 0.0, rms = 0.0;
+	measure_pcm(src, src_n, &peak, &rms);
+	int limited = 0;
+	double gain_db = compute_gain(ao, peak, rms, &limited);
+	float gain = (float)pow(10.0, gain_db / 20.0);
+
+	st->peak_db = peak > 0.0 ? 20.0 * log10(peak) : -200.0;
+	st->rms_db = rms > 0.0 ? 20.0 * log10(rms) : -200.0;
+	st->crest_db = st->peak_db - st->rms_db;
+	st->gain_db = gain_db;
+	st->limited = limited;
+	st->clipped = 0;
 
 	size_t n_frames = (src_n + FRAME_SAMPLES - 1) / FRAME_SAMPLES;
 	uint8_t *bin = malloc(n_frames * FRAME_BYTES);
@@ -163,11 +337,15 @@ static int encode_bin(const mono_pcm_t *pcm, uint8_t **bin_out,
 		if (have > FRAME_SAMPLES)
 			have = FRAME_SAMPLES;
 		for (size_t i = 0; i < have; i++) {
-			float v = src[f * FRAME_SAMPLES + i];
-			if (v > 1.0f)
+			/* gain applied here, before the single int16 quantisation */
+			float v = src[f * FRAME_SAMPLES + i] * gain;
+			if (v > 1.0f) {
 				v = 1.0f;
-			if (v < -1.0f)
+				st->clipped++;
+			} else if (v < -1.0f) {
 				v = -1.0f;
+				st->clipped++;
+			}
 			frame[i] = (int16_t)lrintf(v * 32767.0f);
 		}
 		memset(frame + have, 0, sizeof(int16_t) * (FRAME_SAMPLES - have));
@@ -280,7 +458,8 @@ static int mkdir_p(const char *path)
 
 /* convert one input file; returns 0 ok */
 static int convert_one(const char *in_path, const char *out_dir,
-		       const char *rel_name, const hdr_opts_t *ho)
+		       const char *rel_name, const hdr_opts_t *ho,
+		       const amp_opts_t *ao, run_stats_t *rs)
 {
 	mono_pcm_t pcm;
 	if (decode_any(in_path, &pcm) != 0)
@@ -288,7 +467,9 @@ static int convert_one(const char *in_path, const char *out_dir,
 
 	uint8_t *raw = NULL;
 	size_t raw_len = 0;
-	int rc = encode_bin(&pcm, &raw, &raw_len);
+	amp_stats_t st;
+	memset(&st, 0, sizeof(st));
+	int rc = encode_bin(&pcm, ao, &raw, &raw_len, &st);
 	free(pcm.samples);
 	if (rc != 0)
 		return -1;
@@ -306,13 +487,60 @@ static int convert_one(const char *in_path, const char *out_dir,
 
 	/* the .bin actually shipped: may carry the transport payload */
 	int use_hdr = (ho->do_header && (long)raw_len < ho->threshold);
-	size_t out_len = raw_len + (use_hdr ? 2 : 0);
+	size_t out_len = raw_len + (use_hdr ? (size_t)ho->header_len : 0);
+
+	/* ---- report (always printed, also in --analyze) ---- */
+	printf("%-30s -> %-30s %6zu B (%3zu fr)  peak %6.2f -> %6.2f  rms"
+	       " %6.2f -> %6.2f  crest %5.2f  gain %+6.2f%s  clip %d%s%s%s\n",
+	       rel_name, base, out_len, raw_len / FRAME_BYTES,
+	       st.peak_db, st.peak_db + st.gain_db,
+	       st.rms_db, st.rms_db + st.gain_db, st.crest_db,
+	       st.gain_db, st.limited ? "(lim)" : "", st.clipped,
+	       use_hdr ? "  +hdr" : "",
+	       ho->emit_array ? "  +array" : "",
+	       ao->analyze ? "  [analyze]" : "");
+
+	if (rs) {
+		/* aggregate the *output* rms (after gain) so the summary tells you
+		 * whether the batch actually landed on the target */
+		double out_rms = st.rms_db + st.gain_db;
+		if (out_rms < rs->rms_min)
+			rs->rms_min = out_rms;
+		if (out_rms > rs->rms_max)
+			rs->rms_max = out_rms;
+		if (st.limited)
+			rs->limited++;
+		if (st.clipped)
+			rs->clipped_files++;
+	}
+
+	/* ---- warnings ---- */
+	if (st.clipped > 0 && !ao->analyze) {
+		if (ao->no_clip) {
+			fprintf(stderr,
+				"ERROR: %s: %d samples clipped (--no-clip) — not written\n",
+				rel_name, st.clipped);
+			free(raw);
+			return -1;
+		}
+		fprintf(stderr, "WARN: %s: %d samples clipped\n", rel_name,
+			st.clipped);
+	}
+	if (!use_hdr && (long)raw_len < ho->threshold && !ao->analyze)
+		fprintf(stderr,
+			"WARN: %s: raw %zu B < %ld — AR1 file-sync needs the"
+			" transport payload; pass --header 0xae86\n",
+			rel_name, raw_len, ho->threshold);
+
+	if (ao->analyze) {
+		free(raw);
+		return 0;
+	}
 
 	uint8_t *out = malloc(out_len);
 	if (use_hdr) {
-		out[0] = ho->header[0];
-		out[1] = ho->header[1];
-		memcpy(out + 2, raw, raw_len);
+		memcpy(out, ho->header, (size_t)ho->header_len);
+		memcpy(out + ho->header_len, raw, raw_len);
 	} else {
 		memcpy(out, raw, raw_len);
 	}
@@ -323,13 +551,6 @@ static int convert_one(const char *in_path, const char *out_dir,
 		sanitize_ident(base, sym, sizeof(sym));
 		rc = write_array_header(hdr_path, sym, raw, raw_len);
 	}
-
-	printf("%-34s -> %s  %zu B raw (%zu frames x %d B)"
-	       "%s%s\n",
-	       rel_name, bin_path + strlen(out_dir) + 1, raw_len,
-	       raw_len / FRAME_BYTES, FRAME_BYTES,
-	       use_hdr ? "  +AE86 transport payload" : "",
-	       ho->emit_array ? "  +array .h" : "");
 
 	free(raw);
 	free(out);
@@ -360,7 +581,8 @@ static int is_audio_ext(const char *name)
 }
 
 static int walk_dir(const char *in_root, const char *out_root,
-		    const hdr_opts_t *ho, int *converted, int *failed)
+		    const hdr_opts_t *ho, const amp_opts_t *ao,
+		    run_stats_t *rs, int *converted, int *failed)
 {
 	DIR *d = opendir(in_root);
 	if (!d) {
@@ -381,9 +603,11 @@ static int walk_dir(const char *in_root, const char *out_root,
 			snprintf(out_path, sizeof(out_path), "%s/%s",
 				 out_root, ent->d_name);
 			mkdir_p(out_path);
-			walk_dir(in_path, out_path, ho, converted, failed);
+			walk_dir(in_path, out_path, ho, ao, rs, converted,
+				 failed);
 		} else if (is_audio_ext(ent->d_name)) {
-			if (convert_one(in_path, out_root, ent->d_name, ho) == 0)
+			if (convert_one(in_path, out_root, ent->d_name, ho, ao,
+					rs) == 0)
 				(*converted)++;
 			else
 				(*failed)++;
@@ -398,56 +622,129 @@ static int walk_dir(const char *in_root, const char *out_root,
 static void usage(const char *argv0)
 {
 	printf(
-	    "alith_opus_wav2bin — Clover prompt sound maker (any audio -> MCU Opus .bin)\n\n"
+	    "alith_opus_wav2bin — prompt sound maker (any audio -> MCU Opus .bin)\n\n"
 	    "USAGE:\n"
-	    "  dir>%s -i <file|dir> -o <out_dir> [options]\n\n"
+	    "  %s -i <file|dir> -o <out_dir> [options]\n"
+	    "  %s -i <file|dir> --analyze [options]   (measure only, writes nothing)\n\n"
 	    "Device contract (fixed, matches the MCU prompt player):\n"
 	    "  16000 Hz / mono / 20 ms frames / CBR 32 kbps / VOIP / cplx 1\n"
 	    "  -> raw concatenated Opus frames, exactly %d bytes each.\n\n"
 	    "OPTIONS:\n"
-	    "  -i <path>    input audio file or directory (recursive)\n"
-	    "  -o <dir>     output directory (created if missing)\n"
-	    "  --no-header  never add the AR1 transport payload\n"
-	    "  --threshold N  add payload only if raw bin < N bytes"
-	    " (default %d)\n"
-	    "  --header-hex AABB  2-byte payload magic (default AE86)\n"
-	    "  --array      also emit a C header (const byte array) for\n"
-	    "               compiled-in prompt resources (no transport payload)\n"
-	    "  -h           this help\n\n"
-	    "AR1 TRANSPORT RULE (why the AE86 payload exists):\n"
-	    "  Prompt .bin files are pushed to the persist partition and synced\n"
-	    "  to the MCU over SPI by the AR1 file-sync service. Files smaller\n"
-	    "  than the threshold are sent with a 2-byte payload header; the\n"
-	    "  transport strips it, so the MCU /tmp file is the raw bin. The\n"
-	    "  magic value itself is meaningless; it only exists to make the\n"
-	    "  pre-transport file match the rule.\n",
-	    argv0, FRAME_BYTES, DEFAULT_THRESHOLD);
+	    "  -i <path>        input audio file or directory (recursive)\n"
+	    "  -o <dir>         output directory (created if missing)\n"
+	    "  --array          also emit a C header (const byte array) for\n"
+	    "                   compiled-in prompt resources (never carries the\n"
+	    "                   transport header)\n"
+	    "  --analyze        measure and report only; nothing is encoded or\n"
+	    "                   written (-o may be omitted)\n"
+	    "  -h, --help       this help\n\n"
+	    "AR1 TRANSPORT HEADER (off by default — output is always the plain\n"
+	    "frame contract, i.e. size %% 80 == 0):\n"
+	    "  --header <hex>         prepend this payload (1..4 bytes, e.g.\n"
+	    "                         0xae86) when the raw bin is smaller than the\n"
+	    "                         threshold\n"
+	    "  --header-threshold N   size cutoff in bytes, default %d, strictly\n"
+	    "                         less (requires --header)\n\n"
+	    "AMPLITUDE (applied to the float PCM after resampling and before the\n"
+	    "single int16 quantisation):\n"
+	    "  --gain <x|NdB>         fixed gain: bare number = multiplier,\n"
+	    "                         \"dB\" suffix = decibels (e.g. 1.5 / +6dB)\n"
+	    "  --target-rms <dBFS>    per-file gain so the silence-gated RMS lands\n"
+	    "                         on this target (mutually exclusive with\n"
+	    "                         --gain); \"dB\"/\"dBFS\" suffix accepted\n"
+	    "  --peak-ceiling <dBFS>  hard peak ceiling for every gain mode,\n"
+	    "                         default %.1f dBFS (only applied when a gain\n"
+	    "                         mode is requested)\n"
+	    "  --no-clip              fail (and write nothing) if any sample clips\n\n"
+	    "AR1 TRANSPORT RULE (why the payload exists):\n"
+	    "  Prompt .bin files are pushed to the persist partition and synced to\n"
+	    "  the MCU over SPI by the AR1 file-sync service. Files smaller than\n"
+	    "  the threshold are sent with a payload header which the transport\n"
+	    "  strips, so the MCU /tmp file is the raw bin. The byte values are\n"
+	    "  meaningless. Without --header the tool prints a warning for small\n"
+	    "  bins so the requirement is not forgotten.\n",
+	    argv0, argv0, FRAME_BYTES, DEFAULT_THRESHOLD, DEFAULT_CEILING);
 }
 
 int main(int argc, char **argv)
 {
 	const char *in_path = NULL, *out_dir = NULL;
-	hdr_opts_t ho = {.do_header = 1,
+	hdr_opts_t ho = {.do_header = 0,
 			 .threshold = DEFAULT_THRESHOLD,
-			 .header = DEFAULT_HEADER,
+			 .header = {0},
+			 .header_len = 0,
 			 .emit_array = 0};
+	amp_opts_t ao = {.mode = AMP_NONE,
+			 .gain_db = 0.0,
+			 .target_rms = 0.0,
+			 .ceiling = DEFAULT_CEILING,
+			 .no_clip = 0,
+			 .analyze = 0};
+	int saw_gain = 0, saw_target = 0, saw_thr = 0;
 
 	for (int i = 1; i < argc; i++) {
 		if (!strcmp(argv[i], "-i") && i + 1 < argc)
 			in_path = argv[++i];
 		else if (!strcmp(argv[i], "-o") && i + 1 < argc)
 			out_dir = argv[++i];
-		else if (!strcmp(argv[i], "--no-header"))
-			ho.do_header = 0;
-		else if (!strcmp(argv[i], "--threshold") && i + 1 < argc)
-			ho.threshold = strtol(argv[++i], NULL, 0);
-		else if (!strcmp(argv[i], "--header-hex") && i + 1 < argc) {
-			unsigned v = strtoul(argv[++i], NULL, 16);
-			ho.header[0] = (uint8_t)(v >> 8);
-			ho.header[1] = (uint8_t)v;
-		} else if (!strcmp(argv[i], "--array"))
+		else if (!strcmp(argv[i], "--array"))
 			ho.emit_array = 1;
-		else if (!strcmp(argv[i], "-h")) {
+		else if (!strcmp(argv[i], "--analyze"))
+			ao.analyze = 1;
+		else if (!strcmp(argv[i], "--no-clip"))
+			ao.no_clip = 1;
+		else if (!strcmp(argv[i], "--header") && i + 1 < argc) {
+			int n = parse_hex_bytes(argv[++i], ho.header,
+						MAX_HEADER_BYTES);
+			if (n < 1) {
+				fprintf(stderr,
+					"ERROR: --header needs 1..4 hex bytes"
+					" (e.g. --header 0xae86)\n");
+				return 1;
+			}
+			ho.header_len = n;
+			ho.do_header = 1;
+		} else if (!strcmp(argv[i], "--header-threshold") &&
+			   i + 1 < argc) {
+			char *ep = NULL;
+			long v = strtol(argv[++i], &ep, 10);
+			if (!ep || *ep || v <= 0) {
+				fprintf(stderr,
+					"ERROR: --header-threshold needs a"
+					" positive integer\n");
+				return 1;
+			}
+			ho.threshold = v;
+			saw_thr = 1;
+		} else if (!strcmp(argv[i], "--gain") && i + 1 < argc) {
+			if (parse_gain(argv[++i], &ao.gain_db) != 0) {
+				fprintf(stderr,
+					"ERROR: --gain needs a multiplier (>0)"
+					" or a dB value (e.g. 1.5 / +6dB)\n");
+				return 1;
+			}
+			ao.mode = AMP_GAIN;
+			saw_gain = 1;
+		} else if (!strcmp(argv[i], "--target-rms") &&
+			   i + 1 < argc) {
+			if (parse_db(argv[++i], &ao.target_rms) != 0) {
+				fprintf(stderr,
+					"ERROR: --target-rms needs a dBFS"
+					" value (e.g. -20)\n");
+				return 1;
+			}
+			ao.mode = AMP_TARGET_RMS;
+			saw_target = 1;
+		} else if (!strcmp(argv[i], "--peak-ceiling") &&
+			   i + 1 < argc) {
+			if (parse_db(argv[++i], &ao.ceiling) != 0) {
+				fprintf(stderr,
+					"ERROR: --peak-ceiling needs a dBFS"
+					" value (e.g. -1)\n");
+				return 1;
+			}
+		} else if (!strcmp(argv[i], "-h") ||
+			   !strcmp(argv[i], "--help")) {
 			usage(argv[0]);
 			return 0;
 		} else {
@@ -456,22 +753,46 @@ int main(int argc, char **argv)
 		}
 	}
 
-	if (!in_path || !out_dir) {
+	if (saw_gain && saw_target) {
+		fprintf(stderr,
+			"ERROR: --gain and --target-rms are mutually exclusive\n");
+		return 1;
+	}
+	if (saw_thr && !ho.do_header) {
+		fprintf(stderr, "ERROR: --header-threshold requires --header\n");
+		return 1;
+	}
+	if (!in_path || (!out_dir && !ao.analyze)) {
 		usage(argv[0]);
 		return 1;
 	}
+	if (!out_dir)
+		out_dir = ".";
+
+	run_stats_t rs = {.rms_min = 1e9, .rms_max = -1e9};
 
 	struct stat st;
 	if (stat(in_path, &st) == 0 && S_ISREG(st.st_mode)) {
-		mkdir_p(out_dir);
+		if (!ao.analyze)
+			mkdir_p(out_dir);
 		const char *base = strrchr(in_path, '/');
 		base = base ? base + 1 : in_path;
-		return convert_one(in_path, out_dir, base, &ho);
+		return convert_one(in_path, out_dir, base, &ho, &ao, &rs) ==
+				       0
+			       ? 0
+			       : 1;
 	}
 
 	int converted = 0, failed = 0;
-	mkdir_p(out_dir);
-	walk_dir(in_path, out_dir, &ho, &converted, &failed);
-	printf("\ndone: %d converted, %d failed\n", converted, failed);
+	if (!ao.analyze)
+		mkdir_p(out_dir);
+	walk_dir(in_path, out_dir, &ho, &ao, &rs, &converted, &failed);
+	if (rs.rms_max > rs.rms_min)
+		printf("\ndone: %d ok, %d failed | rms %.2f .. %.2f dBFS"
+		       " (spread %.2f) | ceiling-limited %d | clipped %d\n",
+		       converted, failed, rs.rms_min, rs.rms_max,
+		       rs.rms_max - rs.rms_min, rs.limited, rs.clipped_files);
+	else
+		printf("\ndone: %d ok, %d failed\n", converted, failed);
 	return failed ? 1 : 0;
 }

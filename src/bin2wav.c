@@ -8,8 +8,10 @@
  * trailing partial frame is tolerated if --loose is given (padded with
  * zeros, like the player would feed it).
  *
- * --strip-2 : remove a leading AR1 transport payload (0xAE 0x86) before
- *             decoding — for inspecting files that still carry it.
+ * A leading AR1 transport header is detected automatically: a raw frame file
+ * is always a multiple of 80 bytes, so a size of 80k+N (N in 1..4) can only
+ * mean an N-byte header. `--header-bytes N` overrides the detection
+ * (0 disables it).
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -54,24 +56,32 @@ static int read_file(const char *path, uint8_t **buf, size_t *n)
 int main(int argc, char **argv)
 {
 	const char *in_path = NULL, *out_path = NULL;
-	int strip2 = 0, loose = 0;
+	int loose = 0;
+	int hdr_bytes = -1; /* -1 auto, 0 off, >0 explicit */
 
 	for (int i = 1; i < argc; i++) {
 		if (!strcmp(argv[i], "-i") && i + 1 < argc)
 			in_path = argv[++i];
 		else if (!strcmp(argv[i], "-o") && i + 1 < argc)
 			out_path = argv[++i];
-		else if (!strcmp(argv[i], "--strip-2"))
-			strip2 = 1;
-		else if (!strcmp(argv[i], "--loose"))
+		else if (!strcmp(argv[i], "--header-bytes") && i + 1 < argc) {
+			char *ep = NULL;
+			long v = strtol(argv[++i], &ep, 10);
+			if (!ep || *ep || v < 0 || v > 4) {
+				fprintf(stderr,
+					"ERROR: --header-bytes needs 0..4\n");
+				return 1;
+			}
+			hdr_bytes = (int)v;
+		} else if (!strcmp(argv[i], "--loose"))
 			loose = 1;
 		else {
 			fprintf(stderr,
 				"Usage: %s -i <prompt.bin> -o <out.wav>"
-				" [--strip-2] [--loose]\n"
-				"  --strip-2  skip a leading 2-byte transport"
-				" payload (AE86)\n"
-				"  --loose    tolerate a trailing partial"
+				" [--header-bytes N] [--loose]\n"
+				"  --header-bytes N  strip N leading transport"
+				" header bytes (default: auto-detect, 0 = off)\n"
+				"  --loose           tolerate a trailing partial"
 				" frame (zero padded)\n",
 				argv[0]);
 			return 1;
@@ -88,23 +98,38 @@ int main(int argc, char **argv)
 	if (read_file(in_path, &data, &n) != 0)
 		return 1;
 
-	if (strip2) {
-		if (n < 2) {
-			fprintf(stderr, "ERROR: too small to strip\n");
+	/* ---- transport header: auto-detect unless overridden ---- */
+	if (hdr_bytes < 0) {
+		hdr_bytes = 0;
+		if (n % FRAME_BYTES != 0) {
+			for (int N = 1; N <= 4; N++) {
+				if (n > (size_t)N &&
+				    (n - (size_t)N) % FRAME_BYTES == 0) {
+					hdr_bytes = N;
+					break;
+				}
+			}
+		}
+	}
+	if (hdr_bytes > 0) {
+		if (n <= (size_t)hdr_bytes) {
+			fprintf(stderr, "ERROR: too small to strip %d bytes\n",
+				hdr_bytes);
 			return 1;
 		}
-		printf("stripping transport payload: %02x %02x\n", data[0],
-		       data[1]);
-		memmove(data, data + 2, n - 2);
-		n -= 2;
+		printf("stripped %d-byte transport header:", hdr_bytes);
+		for (int i = 0; i < hdr_bytes; i++)
+			printf(" %02x", data[i]);
+		printf("\n");
+		memmove(data, data + hdr_bytes, n - (size_t)hdr_bytes);
+		n -= (size_t)hdr_bytes;
 	}
 
 	if (n % FRAME_BYTES != 0 && !loose) {
 		fprintf(stderr,
 			"ERROR: file size %zu is not a multiple of %d —"
-			" either not a raw prompt bin or it still carries"
-			" the transport payload (try --strip-2, or --loose"
-			" for a torn tail)\n",
+			" not a raw prompt bin, or an unknown header length"
+			" (try --header-bytes N, or --loose for a torn tail)\n",
 			n, FRAME_BYTES);
 		return 1;
 	}
