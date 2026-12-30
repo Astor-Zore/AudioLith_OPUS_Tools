@@ -1,0 +1,56 @@
+---
+name: 环境与构建事实
+summary: opus_convert 的编译、运行、烧录、调试命令与外部依赖路径
+updated: 2026-12-30
+---
+
+# 环境与构建事实
+
+## 构建（opus_convert）
+
+- 目录：仓库根（`make` 在仓库根执行）
+- 命令：`make` → 产物 `build/alith_opus_wav2bin`、`build/alith_opus_bin2wav`
+- 编译器：gcc（Ubuntu 15.2.0）
+- 编译参数：`-O2 -Wall -Wextra -std=c11 -D_DEFAULT_SOURCE`，链接 `-static -lm`
+- 依赖（都已 vendored 进仓库，无外部下载）：
+  - libopus 1.6.1 源码：`third_party/opus-1.6.1`（Makefile 变量 `OPUS_SRC`）；缺 `.libs/libopus.a` 时 Makefile 自动 `./configure --disable-shared --enable-static` 后 make
+  - miniaudio 单头文件：`third_party/miniaudio.h`（解码 wav/mp3/flac/ogg/aac/m4a/mp4/wv/aiff/aif）
+- 产物是静态 ELF x86_64（`file` 显示 statically linked），无运行时依赖
+- 其他 target：`clean`（删 `build/`）
+
+## 运行
+
+```
+./build/alith_opus_wav2bin -i <文件|目录> -o <输出目录>
+        [--no-header] [--threshold N] [--header-hex AABB] [--array] [-h]
+./build/alith_opus_bin2wav -i <prompt.bin> -o <out.wav> [--strip-2] [--loose]
+```
+
+## 烧录 / 上机
+
+- 推送到 persist：`adb push <out>.bin /mnt/vendor/persist/mcu/audio/<资源表内文件名>.bin`
+- 推送后需重启或触发文件同步，AR1 才会把文件 SPI 同步到 MCU `/tmp`
+- 串口 shell 播放：`prompt play <id> <mode> <scene_id>`；查看：`prompt status`
+- 同步时留意 MCU 串口 log 里 file sync 的 CRC 校验
+
+## 调试 / 验证
+
+- 往返验证：`alith_opus_wav2bin -i x.wav -o out/` → `alith_opus_bin2wav -i out/x.bin -o check.wav`（听感对比；opus 有损 + 固定 6.5 ms 延迟，不逐样本比）
+- 帧对齐检查：`stat -c%s x.bin` 必须 `% 80 == 0`
+- 传输头判定：bin `< 1800` 字节才加 2 字节头
+
+## 仓库外路径（不入库）
+
+| 用途 | 位置 |
+|---|---|
+| 客户交付物（两静态二进制 + 双语手册 + pdf） | 仓库外同级目录 `alith_opus_converter/` |
+| 旧 shell 工作流（退役，查历史用） | 仓库外同级目录 `opus_convert_scripts/` |
+| 固件播放契约来源 | 外部固件仓库 `apps/mcu/audio/prompt_sound/prompt_player_ops.c` |
+| 固件内置提示音资源 | 外部固件仓库 `apps/mcu/audio/prompt_sound/resource/opus_default_prompt.h` |
+| 回归素材与基线 | 本地 `test/`（已 gitignore，不进仓库） |
+
+## 上下文文件与记忆
+
+- 项目导航：`AGENTS.md`（仓库根）
+- 项目记忆根：`.agents/`（本库）
+- git 仓库，分支 `main`

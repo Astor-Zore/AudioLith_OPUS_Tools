@@ -1,0 +1,27 @@
+# ---- vendored opus build artifacts (source stays tracked) ----
+third_party/opus-1.6.1/Makefile
+third_party/opus-1.6.1/config.h
+third_party/opus-1.6.1/config.log
+third_party/opus-1.6.1/config.status
+third_party/opus-1.6.1/libtool
+third_party/opus-1.6.1/stamp-h1
+third_party/opus-1.6.1/**/.deps/
+third_party/opus-1.6.1/**/.libs/
+third_party/opus-1.6.1/**/*.o
+third_party/opus-1.6.1/**/*.lo
+third_party/opus-1.6.1/**/*.la
+third_party/opus-1.6.1/**/*.trs
+third_party/opus-1.6.1/**/*.dirstamp
+third_party/opus-1.6.1/**/.dirstamp
+third_party/opus-1.6.1/doc/Makefile
+third_party/opus-1.6.1/doc/Doxyfile
+third_party/opus-1.6.1/*.pc
+third_party/opus-1.6.1/celt/arm/armopts.s
+
+# ---- misc ----
+*.orig
+*.rej
+.DS_Store
+
+# ---- 本地回归素材与基线（产品音频，不入公开仓库）----
+test/

@@ -1,0 +1,554 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>方案 · 提示音工具 header 改默认关 + 幅值控制与批量音量统一</title>
+<style>
+  :root {
+    --bg: #0f1216; --panel: #171c22; --line: #262d36; --fg: #d6dde5;
+    --dim: #7d8894; --acc: #4aa3ff; --ok: #3ecf8e; --warn: #ffb020; --bad: #ff5f57;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; padding: 18px 20px 60px; background: var(--bg); color: var(--fg);
+    font: 13px/1.55 -apple-system, "Segoe UI", "Noto Sans SC", sans-serif;
+  }
+  header h1 { font-size: 17px; margin: 0 0 6px; }
+  header p { margin: 0 0 4px; color: var(--dim); max-width: 92ch; }
+  header b { color: var(--fg); }
+  .badge {
+    font-size: 10px; padding: 2px 7px; border-radius: 99px; vertical-align: 2px;
+    background: #3a2410; color: var(--warn); border: 1px solid #5c3a12; margin-left: 8px;
+  }
+  main { margin-top: 12px; }
+  .pane { display: grid; gap: 14px; grid-template-columns: repeat(auto-fit, minmax(430px, 1fr)); }
+  .pane[hidden] { display: none; }
+  .tabs { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 14px; }
+  .tab-btn {
+    font: inherit; font-size: 12px; padding: 5px 13px; border-radius: 99px;
+    background: transparent; border: 1px solid var(--line); color: var(--dim); cursor: pointer;
+  }
+  .tab-btn:hover { border-color: #3a4552; color: var(--fg); }
+  .tab-btn.on { background: var(--acc); border-color: var(--acc); color: #0f1216; font-weight: 700; }
+  pre.code {
+    background: #0c1116; border: 1px solid var(--line); border-radius: 6px;
+    padding: 8px 10px; overflow: auto; font-family: var(--mono); font-size: 11.5px;
+    line-height: 1.55; margin: 8px 0; color: #c9d4df;
+  }
+  .note { color: var(--dim); font-size: 12px; margin: 8px 0 0; }
+  section { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 12px 14px; }
+  section > h2 {
+    font-size: 12px; text-transform: uppercase; letter-spacing: .09em;
+    color: var(--dim); margin: 0 0 10px; font-weight: 600;
+  }
+  section.wide { grid-column: 1 / -1; }
+  button {
+    font: inherit; color: var(--fg); background: #212932; border: 1px solid var(--line);
+    border-radius: 6px; padding: 5px 10px; cursor: pointer;
+  }
+  button:hover { background: #2a3440; }
+  select, input[type=number], input[type=text] {
+    font: inherit; color: var(--fg); background: #212932; border: 1px solid var(--line);
+    border-radius: 5px; padding: 3px 6px;
+  }
+  label { display: inline-flex; align-items: center; gap: 6px; }
+  code, .mono { font-family: var(--mono); font-size: 12px; }
+  .row { display: flex; flex-wrap: wrap; gap: 14px; align-items: center; margin-top: 10px; }
+  .hint { color: var(--dim); font-size: 11.5px; }
+  .kv { display: grid; grid-template-columns: 132px 1fr; gap: 3px 10px; }
+  .kv dt { color: var(--dim); }
+  .kv dd { margin: 0; font-family: var(--mono); font-size: 12.5px; }
+  table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+  th, td { text-align: left; padding: 4px 6px; border-bottom: 1px solid #1e242c; vertical-align: top; }
+  th { color: var(--dim); font-weight: 600; font-size: 11px; text-transform: uppercase; letter-spacing: .06em; }
+  td.num { font-family: var(--mono); white-space: nowrap; }
+  tr.off { opacity: .42; }
+  tr.winner td { background: #16222d; }
+  .okbox { border-left: 3px solid var(--ok); padding: 4px 8px; margin: 6px 0; background: #10201a; font-size: 12px; }
+  .warnbox { border-left: 3px solid var(--warn); padding: 4px 8px; margin: 6px 0; background: #201a0c; font-size: 12px; }
+  .badbox { border-left: 3px solid var(--bad); padding: 4px 8px; margin: 6px 0; background: #231214; font-size: 12px; }
+  .log { font-family: var(--mono); font-size: 11px; max-height: 170px; overflow: auto; color: var(--dim); }
+  .log div { border-bottom: 1px solid #1a2027; padding: 2px 0; }
+  .log b { color: var(--fg); font-weight: 600; }
+  .scen { display: flex; flex-wrap: wrap; gap: 6px; }
+  .bar { height: 8px; background: #1e242c; border-radius: 4px; overflow: hidden; }
+  .bar > i { display: block; height: 100%; background: var(--acc); }
+</style>
+</head>
+<body>
+
+<header>
+  <h1>提示音工具：header 改默认关 + 幅值控制与批量音量统一<span class="badge">方案讲解 · 一次性</span></h1>
+  <p>先看 <b>① 问题</b>（现在的默认行为产出什么、为什么不顺手）→ <b>② 方案</b>（一张决策表 + 不变量）→
+     <b>③ 实验台</b>（自己拨参数，看真实的头判定 / 增益 / 削波计数）→ <b>④ 接口</b>（每个改动点接在哪）→
+     <b>⑤ 时序</b>（一步都不能挪）→ <b>⑥ 验收与风险</b> → <b>⑦ 实施清单</b>（文件:行）。</p>
+  <p>规格（唯一事实源，顺序先写文档后开工）：<code>.agents/plans/01_header-flag-and-gain/plan.md</code> ·
+     模块手册：<code>.agents/docs/modules/03_opus-convert.md</code> ·
+     本页所有数字由 <code>labEval()</code> 一个函数算出来，与 plan.md / 源码常量一致。</p>
+</header>
+
+<nav class="tabs">
+  <button class="tab-btn on" id="btn-problem"  onclick="showTab('problem')">① 问题</button>
+  <button class="tab-btn" id="btn-scheme"   onclick="showTab('scheme')">② 方案</button>
+  <button class="tab-btn" id="btn-lab"      onclick="showTab('lab')">③ 实验台</button>
+  <button class="tab-btn" id="btn-adapters" onclick="showTab('adapters')">④ 接口</button>
+  <button class="tab-btn" id="btn-timing"   onclick="showTab('timing')">⑤ 时序</button>
+  <button class="tab-btn" id="btn-bench"    onclick="showTab('bench')">⑥ 验收与风险</button>
+  <button class="tab-btn" id="btn-impl"     onclick="showTab('impl')">⑦ 实施清单</button>
+</nav>
+
+<main>
+<!-- ---------------------------------------------------------------- ① 问题 -->
+<div class="pane" id="pane-problem">
+  <section class="wide">
+    <h2>现状怎么运作</h2>
+    <pre class="code">wav2bin（现在）
+  src[wav2bin.c:308]  use_hdr = (do_header && raw_len &lt; threshold)
+  do_header 默认 1，threshold 默认 1800，header 默认 AE 86
+  → 小文件（&lt; 1800 B）的输出是 80k+2 字节：**不是**帧契约文件
+bin2wav
+  [bin2wav.c:102] size % 80 != 0 → 直接报错，必须手工 --strip-2 才能解
+幅值
+  [wav2bin.c:167-170] 只做 ±1.0 硬钳位，没有增益 / 归一化 / 任何幅值参数</pre>
+    <p class="note">于是同一批素材的产出一半合规（≥1800 B）、一半不合规（&lt;1800 B 带 2 字节头）。下游拿到 bin
+      不知道要不要剥头——"默认行为产出的文件不是格式契约文件"就是这里的病根。</p>
+  </section>
+
+  <section>
+    <h2>为什么要改（三个问题）</h2>
+    <ol>
+      <li><b>默认产出不合契约</b>：带头的 bin 长度不是 80 整数倍，设备端/验证端都得先知道"有头"才能用。</li>
+      <li><b>反向验证要人记住参数</b>：<code>--strip-2</code> 是"猜对了就过、猜错就报错"，靠人记。</li>
+      <li><b>没有幅值手段</b>：素材响度不齐，只能逐个听；过响的直接削波（现在连告警都没有）。</li>
+    </ol>
+  </section>
+
+  <section>
+    <h2>一条硬约束（决定了不能怎么改）</h2>
+    <div class="warnbox">Opus 是压缩码流，<b>没有</b>"音量"可调字段。增益只能在编码前对 PCM 做——
+      任何"编码后再调幅"的实现等于解回来重编，多一次有损往返，直接否掉。</div>
+    <p class="note">第二条约束：峰值必须在<b>重采样之后</b>测 —— 96 抽头 sinc 有 Gibbs 过冲，重采样后的峰值可能高于输入。</p>
+  </section>
+
+  <section>
+    <h2>一句话结论</h2>
+    <p>把 AR1 传输头从"默认行为"降级为"显式选项"（默认产出永远合规），解码端改成自动判定
+      （旧产物零参数可解），并在编码前 float 域加一个真实算法驱动的增益/归一化 + 削波告警 + 报表。</p>
+  </section>
+</div>
+
+<!-- ---------------------------------------------------------------- ② 方案 -->
+<div class="pane" id="pane-scheme" hidden>
+  <section class="wide">
+    <h2>参数决策表（唯一策略源）</h2>
+    <table>
+      <thead><tr><th>参数</th><th>语义</th><th>默认</th><th>备注</th></tr></thead>
+      <tbody>
+        <tr><td class="num">--header 0xae86</td><td>开启 AR1 传输头，值即字节（1..4 字节）</td><td class="num">关</td><td>不传 = 永不加头</td></tr>
+        <tr><td class="num">--header-threshold N</td><td>裸帧长度 <b>严格小于</b> N 才加头</td><td class="num">1800</td><td>无 --header 时出现 → 报错退出</td></tr>
+        <tr><td class="num">--gain 1.5</td><td>倍率（无后缀 = 倍率）</td><td class="num">1</td><td>与 --target-rms 互斥</td></tr>
+        <tr><td class="num">--gain +6dB</td><td>分贝（带 dB 后缀）</td><td class="num">-</td><td>同上；可选 dBFS 后缀同样接受</td></tr>
+        <tr><td class="num">--target-rms -20</td><td>逐文件算增益，落到目标 RMS</td><td class="num">关</td><td>去静音后测 RMS</td></tr>
+        <tr><td class="num">--peak-ceiling -1</td><td>峰值<b>硬上限</b>（对所有增益模式生效；被截断打 WARN）</td><td class="num">-1</td><td>gain = min(请求, ceil−peak)；无增益参数时不施加</td></tr>
+        <tr><td class="num">--no-clip</td><td>出现削波直接判失败</td><td class="num">关</td><td>默认 WARN 并继续</td></tr>
+        <tr><td class="num">--analyze</td><td>只测不写（可省 -o）</td><td class="num">关</td><td>先扫表再定目标</td></tr>
+        <tr><td class="num">bin2wav 自动</td><td>size%80==0 无头；否则 N∈1..4 使 (size−N)%80==0</td><td class="num">开</td><td>删除 --strip-2</td></tr>
+        <tr><td class="num">--header-bytes N</td><td>显式指明头长度（0 = 关自动判定）</td><td class="num">-</td><td>覆盖自动判定</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <section>
+    <h2>关键不变量</h2>
+    <ul>
+      <li>默认输出恒满足 <code>size % 80 == 0</code>（无头）。</li>
+      <li>当头存在时，自动判定唯一：80k+N, N∈1..4，无歧义。</li>
+      <li>量化只有<b>一次</b>（float → int16），增益在此之前，故增益零额外量化误差。</li>
+      <li>任何被 ceiling 卡住的文件都必须在报表里显式标注 <code>(ceiling-limited)</code>。</li>
+      <li><code>--array</code> 的 <code>.h</code> 仍永不带头；增益对 PCM 生效，所以 .h 也带增益结果。</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>哪些不改（划清范围）</h2>
+    <ul>
+      <li>帧契约常量一个不动：16000/1ch/20ms/320 样本/CBR 32000/80 B/VOIP/cplx1。</li>
+      <li>重采样算法不动（只作为增益前的测量点）。</li>
+      <li>不加 limiter、不做压缩器——那会引入非线性失真；只做线性增益 + 硬上限（削波由告警兜）。</li>
+      <li>不加 LUFS —— 提示音常 100–400 ms，BS.1770 的 400 ms 门限块测不了。</li>
+    </ul>
+  </section>
+</div>
+
+<!-- ---------------------------------------------------------------- ③ 实验台 -->
+<div class="pane" id="pane-lab" hidden>
+  <section>
+    <h2>输入（改一下，下面全部跟着变）</h2>
+    <div class="row">
+      <label>峰值 peak(dBFS) <input type="number" id="iPeak" value="-1.2" step="0.5" style="width:74px"></label>
+      <label>RMS(dBFS) <input type="number" id="iRms" value="-21.8" step="0.5" style="width:74px"></label>
+    </div>
+    <div class="row">
+      <label>时长(帧@20ms) <input type="number" id="iFrames" value="219" min="1" max="2000" style="width:80px"></label>
+      <span class="hint">raw = 帧数 × 80 B</span>
+    </div>
+    <div class="row">
+      <label><input type="checkbox" id="iHdr"> <code>--header</code></label>
+      <label>值 <input type="text" id="iHdrHex" value="0xae86" style="width:96px"></label>
+      <label>阈值 <input type="number" id="iThr" value="1800" style="width:88px"></label>
+    </div>
+    <div class="row">
+      <label>增益模式
+        <select id="iMode">
+          <option value="none">无（默认）</option>
+          <option value="gaindb">--gain +6dB</option>
+          <option value="gainmult">--gain 1.5</option>
+          <option value="target" selected>--target-rms</option>
+        </select>
+      </label>
+      <label>值 <input type="number" id="iGval" value="-20" step="0.5" style="width:74px"></label>
+      <label>ceiling <input type="number" id="iCeil" value="-1" step="0.5" style="width:74px"></label>
+      <label><input type="checkbox" id="iNoclip"> <code>--no-clip</code></label>
+    </div>
+    <div class="row scen">
+      <button onclick="preset('small')">预设：小文件带头</button>
+      <button onclick="preset('big')">预设：大文件无头</button>
+      <button onclick="preset('click')">预设：短 click（被 ceiling 卡住）</button>
+      <button onclick="preset('hot')">预设：过载素材</button>
+    </div>
+  </section>
+
+  <section>
+    <h2>本拍结果</h2>
+    <dl class="kv" id="out"></dl>
+    <div id="verdict"></div>
+  </section>
+
+  <section>
+    <h2>头判定查表命中行</h2>
+    <table id="hdrTable"><tbody></tbody></table>
+  </section>
+
+  <section class="wide">
+    <h2>报表行（就是工具会打印的那一行）</h2>
+    <pre class="code" id="report"></pre>
+    <p class="note">增益在 float 域、重采样之后、量化之前施加；削波数是在合成的 16k 样本上真实数出来的
+      （按 给定 crest 构造 sine+静音 的样本，再逐样本 |v×g| &gt; 1.0 计数）。</p>
+  </section>
+
+  <section class="wide">
+    <h2>bin2wav 自动判定（反向验证同一批文件）</h2>
+    <div id="decOut"></div>
+  </section>
+
+  <section class="wide">
+    <h2>变化日志</h2>
+    <div class="log" id="log"></div>
+  </section>
+</div>
+
+<!-- ---------------------------------------------------------------- ④ 接口 -->
+<div class="pane" id="pane-adapters" hidden>
+  <section class="wide">
+    <h2>改动点与现有代码的接缝</h2>
+    <table>
+      <thead><tr><th>改动点</th><th>文件:函数</th><th>行</th><th>不变量</th></tr></thead>
+      <tbody>
+        <tr><td>hdr_opts_t 改语义：do_header 默认 0、header_len、threshold</td><td class="mono">src/wav2bin.c : hdr_opts_t</td><td class="num">53-58</td><td>结构体仍是唯一的头配置源</td></tr>
+        <tr><td>use_hdr 判定（严格小于、比裸帧长度、把头长度从常量 2 改成 ho-&gt;header_len）</td><td class="mono">src/wav2bin.c : convert_one</td><td class="num">308-312</td><td>out_len = raw_len + (use_hdr?header_len:0)</td></tr>
+        <tr><td>增益 + 削波计数 + 报表</td><td class="mono">src/wav2bin.c : encode_bin</td><td class="num">136-190</td><td>只能一次量化；量化点仍在 167-171</td></tr>
+        <tr><td>参数解析（--header / --header-threshold / --gain / --target-rms / --peak-ceiling / --no-clip / --analyze）</td><td class="mono">src/wav2bin.c : main</td><td class="num">427-465</td><td>互斥与孤立参数在解析期报错</td></tr>
+        <tr><td>usage 文案（删 --no-header/--threshold/--header-hex 旧名）</td><td class="mono">src/wav2bin.c : usage</td><td class="num">398-425</td><td>顺手修掉 "dir&gt;%s" 笔误</td></tr>
+        <tr><td>报表行 format（加 peak/rms/crest/gain/clip 列）</td><td class="mono">src/wav2bin.c : convert_one</td><td class="num">327-333</td><td>单文件仍一行，批量可 grep</td></tr>
+        <tr><td>删 --strip-2；自动判定 + --header-bytes N</td><td class="mono">src/bin2wav.c : main</td><td class="num">57-107</td><td>判定式：%80==0 → 无头；否则找 N∈1..4</td></tr>
+      </tbody>
+    </table>
+    <p class="note">新增测/算函数（建议都放在 wav2bin.c 内，不再拆文件）：
+      <code>measure_pcm()</code> 返回 peak/rms/active_n；<code>parse_level()</code> 解析带 dB/dBFS 后缀；
+      <code>apply_gain()</code> 在量化前返回 gain 与 clip 计数。</p>
+  </section>
+</div>
+
+<!-- ---------------------------------------------------------------- ⑤ 时序 -->
+<div class="pane" id="pane-timing" hidden>
+  <section class="wide">
+    <h2>wav2bin 一文件内的顺序（一步都不能挪）</h2>
+    <pre class="code">1 decode_any()          任意格式 → f32 单声道（保留原生采样率）
+2 pcm_resampler_run()   ≠16k 时：96 抽头 Blackman sinc 重采样（有 Gibbs 过冲）
+3 measure_pcm()         ← 必须在这里！测全段 peak、去静音 RMS
+4 gain 决策             gain = min(target_rms − rms, ceiling − peak)  或  --gain
+5 量化+钳位             int16 = lrintf(clamp(v×g)×32767)，同时数 |v×g|>1 的样本
+6 opus_encode()         19 次/帧（20ms）→ 恰好 80 B；尾帧补零
+7 头判定                (有--header && raw_len < threshold) ? 前置 N 字节 : 不前置
+8 写 .bin / 可选 .h      .h 用 raw（永不带头），增益已经体现在样本里
+9 报表                  一行：帧数 / size / peak / rms / crest / gain / clip</pre>
+    <div class="okbox">为什么 3 必须在 2 之后：Gibbs 过冲会让重采样后的峰值高于输入；按输入峰值算增益 →
+      重采样后溢出 → 削波。为什么 5 必须在 6 之前：Opus 码流没有幅值字段。</div>
+    <div class="warnbox">为什么 7 在 6 之后：阈值比较的是<b>编码后的裸帧长度</b>，不是源音频时长
+      （源时长只能近似估出帧数，CBR 下帧数 = ceil(样本数/320)，尾帧也补满 80 B）。</div>
+  </section>
+
+  <section class="wide">
+    <h2>bin2wav 反向验证时序</h2>
+    <pre class="code">1 读文件             n = filesize
+2 头判定             若 n % 80 == 0 → 无头
+                     否则 找 N∈1..4 使 (n − N) % 80 == 0 → 剥 N 字节（打印剥掉的字节）
+3 校验              (n − N) % 80 != 0 且无 --loose → 报错
+4 逐帧 opus_decode(320) → PCM16 → WAV</pre>
+  </section>
+</div>
+
+<!-- ---------------------------------------------------------------- ⑥ 验收与风险 -->
+<div class="pane" id="pane-bench" hidden>
+  <section class="wide">
+    <h2>验收判据（全部可测）</h2>
+    <table>
+      <thead><tr><th>#</th><th>判据</th><th>怎么测</th></tr></thead>
+      <tbody>
+        <tr><td class="num">1</td><td>默认输出全部 80 对齐</td><td>全量跑 test/bins 同源素材，<code>size % 80 == 0</code></td></tr>
+        <tr><td class="num">2</td><td>旧行为可复现（回归锚点）</td><td><code>--header 0xae86 --header-threshold 1800 --gain 1</code> → 与现有 test/bins 逐字节一致</td></tr>
+        <tr><td class="num">3</td><td>旧产物零参数可解</td><td>新 bin2wav 解 test/bins 53 个（含 2 个带头的）全成功</td></tr>
+        <tr><td class="num">4</td><td>RMS 归一化落地</td><td><code>--target-rms -20</code> 后各文件解回测 RMS 落 -20±0.3 dB</td></tr>
+        <tr><td class="num">5</td><td>不会削波</td><td>构造过载素材：默认 WARN + clip 计数；<code>--no-clip</code> 返回非零且不写文件</td></tr>
+        <tr><td class="num">6</td><td>增益两模式等价</td><td><code>--gain +6dB</code> 与 <code>--gain 1.9953</code> 输出 RMS 差 &lt; 0.01 dB</td></tr>
+        <tr><td class="num">7</td><td>--analyze 不落盘</td><td>只测不写，目录不变</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <section>
+    <h2>失败模式（会怎么坏，怎么防）</h2>
+    <ul>
+      <li><b>静默不播</b>（忘加头）→ 兜底：raw&lt;1800 且无头 → 打 WARN 提示 <code>--header</code>。</li>
+      <li><b>削波</b>（增益过大）→ 兜底：ceiling 上限 + 逐样本计数 + WARN / --no-clip。</li>
+      <li><b>ceiling 卡住但没人知道</b>→ 报表标 <code>(ceiling-limited)</code>。</li>
+      <li><b>解码后峰值反超</b>（Opus 瞬态溢出）→ ceiling 默认 -1 dBFS 留余量，不设 0。</li>
+      <li><b>自动判定误判</b>→ 只在 N∈1..4，且 %80 的模数唯一；提供 <code>--header-bytes N</code> 人工覆盖。</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>回滚方式</h2>
+    <p>改的是两个 .c 文件 + 文档。回滚 = 恢复 wav2bin.c / bin2wav.c 两个文件 + 重跑 make
+      + 把两处文档（README 双语、03_opus-convert.md、AGENTS.md 硬规则 2）改回旧描述。
+      产物侧无数据库/无状态，没有迁移成本。</p>
+  </section>
+</div>
+
+<!-- ---------------------------------------------------------------- ⑦ 实施清单 -->
+<div class="pane" id="pane-impl" hidden>
+  <section class="wide">
+    <h2>按顺序改（文件:行 → 改什么）</h2>
+    <table>
+      <thead><tr><th>序</th><th>位置</th><th>改什么</th><th>量</th></tr></thead>
+      <tbody>
+        <tr><td class="num">1</td><td class="mono">src/wav2bin.c:53-58</td><td>hdr_opts_t → 加 header_len，threshold 保留；新增 amp_opts_t{ mode, gain_db, target_rms, ceiling, no_clip, analyze }</td><td>+12</td></tr>
+        <tr><td class="num">2</td><td class="mono">src/wav2bin.c:136-171</td><td>encode_bin 内：measure_pcm → 算 gain → 量化处乘 gain 并数 clip → 返回统计</td><td>+45</td></tr>
+        <tr><td class="num">3</td><td class="mono">src/wav2bin.c:308-333</td><td>use_hdr 用 ho→header_len / out_len；报表加列；（--analyze 时跳过写文件）</td><td>+15</td></tr>
+        <tr><td class="num">4</td><td class="mono">src/wav2bin.c:398-465</td><td>usage 重写 + 新参数解析 + 互斥/孤立校验 + 默认 do_header=0</td><td>+60</td></tr>
+        <tr><td class="num">5</td><td class="mono">src/bin2wav.c:57-107</td><td>删 --strip-2；加 --header-bytes；自动判定头长度并打印</td><td>+30/-10</td></tr>
+        <tr><td class="num">6</td><td class="mono">README_zh.md / README_en.md</td><td>参数表、AR1 章节改默认关、新增"幅值与批量统一"章节</td><td>两文件</td></tr>
+        <tr><td class="num">7</td><td class="mono">.agents/docs/modules/03_opus-convert.md</td><td>数据流加 measure/gain/clip；表格参数改；硬规则同步</td><td>若干行</td></tr>
+        <tr><td class="num">8</td><td class="mono">.agents/docs/modules/02_env-build.md</td><td>运行参数段替换</td><td>1 段</td></tr>
+        <tr><td class="num">9</td><td class="mono">AGENTS.md §4 硬规则 2</td><td>默认关 / --header 显式开 / 阈值 1800</td><td>1 行</td></tr>
+        <tr><td class="num">10</td><td class="mono">docs/cases/</td><td>建一条 case：验收表 7 条 + 覆盖率表</td><td>新建</td></tr>
+      </tbody>
+    </table>
+    <p class="note">实施顺序：1→2→3→4（wav2bin 一次编过）→ 5（bin2wav）→ 回归锚点验证 → 6~9 文档 → 10 用例归档。</p>
+  </section>
+</div>
+</main>
+
+<script>
+function showTab(name) {
+  const names = ['problem','scheme','lab','adapters','timing','bench','impl'];
+  for (const n of names) {
+    document.getElementById('pane-' + n).hidden = n !== name;
+    document.getElementById('btn-' + n).classList.toggle('on', n === name);
+  }
+  if (name === 'lab') labEval(false);
+}
+
+/* ---- 常量：与 src/wav2bin.c 一致 ---- */
+const FRAME_BYTES = 80, FRAME_SAMPLES = 320, SR = 16000;
+const D_THR = 1800, D_CEIL = -1;
+
+function dbToLin(db) { return Math.pow(10, db / 20); }
+function linToDb(x) { return x <= 0 ? -Infinity : 20 * Math.log10(x); }
+
+/* 真实测量复刻：去静音（|x|<-50dBFS 排除）后算 RMS，全段算 peak */
+function measurePcm(samples) {
+  let peak = 0, s2 = 0, act = 0;
+  const gate = dbToLin(-50);
+  for (const v of samples) {
+    const a = Math.abs(v);
+    if (a > peak) peak = a;
+    if (a >= gate) { s2 += v * v; act++; }
+  }
+  const rms = act ? Math.sqrt(s2 / act) : 0;
+  return { peak, rms, active: act, n: samples.length };
+}
+
+/* 用 给定 crest 构造一个峰值/有效值相符的合成信号（sine + 静音），
+   用来真数削波样本，而不是估一个数 */
+function synth(F, peakDb, rmsDb) {
+  const P = dbToLin(peakDb), R = dbToLin(rmsDb);
+  const n = F * FRAME_SAMPLES;
+  const out = new Float32Array(n);
+  // 高电平段（幅值 P）+ 低电平段（幅值 b，仍高于 -50 dBFS 门限），
+  // 调高电平段占比 q 使 去静音 RMS = R：
+  //   R² = q·P²/2 + (1−q)·b²/2  →  q = (2R² − b²) / (P² − b²)
+  const b = P * 0.05;
+  let q;
+  if (R >= P * Math.SQRT1_2) q = 1;      // 正弦的 crest 极限 3.01 dB
+  else q = (2 * R * R - b * b) / (P * P - b * b);
+  q = Math.max(0, Math.min(1, q));
+  for (let i = 0; i < n; i++) {
+    const hi = (i % 1000) < Math.round(q * 1000); // 确定性分布
+    out[i] = (hi ? P : b) * Math.sin(2 * Math.PI * 440 * i / SR);
+  }
+  return out;
+}
+
+function parseHexBytes(s) {
+  s = String(s).trim().replace(/^0x/i, '');
+  const bytes = [];
+  for (let i = 0; i < s.length; i += 2) bytes.push(parseInt(s.slice(i, i + 2), 16));
+  return bytes.filter(x => !isNaN(x));
+}
+
+let lastState = null;
+function labEval(log = true) {
+  const peakDb = +iPeak.value, rmsDb = +iRms.value;
+  const F = Math.max(1, Math.min(2000, +iFrames.value | 0));
+  const rawLen = F * FRAME_BYTES;
+  const hdrOn = iHdr.checked;
+  const hdrBytes = parseHexBytes(iHdrHex.value);
+  const thr = +iThr.value;
+  const mode = iMode.value, gval = +iGval.value, ceil = +iCeil.value;
+  const noClip = iNoclip.checked;
+
+  const n = F * FRAME_SAMPLES;
+  const buf = synth(F, peakDb, rmsDb);
+  const m = measurePcm(buf);
+
+  // ---- gain
+  let gainDb = 0, limited = false, gainSrc = '无', requested = null;
+  if (mode === 'gaindb') { gainDb = gval; requested = gval; gainSrc = `--gain ${gval}dB`; }
+  else if (mode === 'gainmult') { gainDb = linToDb(gval); requested = gainDb; gainSrc = `--gain ${gval}`; }
+  else if (mode === 'target') {
+    requested = gval - linToDb(m.rms);
+    gainDb = requested;
+    gainSrc = `--target-rms ${gval}`;
+  }
+  // ceiling 是硬上限：对所有增益模式生效（未传任何增益参数时不施加，默认行为不变）
+  if (mode !== 'none') {
+    const cap = ceil - linToDb(m.peak);
+    if (gainDb > cap) { gainDb = cap; limited = true; }
+  }
+
+  // ---- 应用增益 + 逐样本数削波（与 C 里的 clamp 一致）
+  const g = dbToLin(gainDb);
+  let clip = 0;
+  for (let i = 0; i < n; i++) if (Math.abs(buf[i] * g) > 1.0) clip++;
+  const peakOut = linToDb(Math.min(1, m.peak * g));
+  const rmsOut = linToDb(m.rms * g);
+
+  // ---- 头判定（严格小于，比裸帧长度）
+  const useHdr = hdrOn && rawLen < thr && hdrBytes.length >= 1 && hdrBytes.length <= 4;
+  const outLen = rawLen + (useHdr ? hdrBytes.length : 0);
+
+  // ---- 渲染
+  const dB = (x) => (x === -Infinity ? '-inf' : x.toFixed(2));
+  out.innerHTML = `
+    <dt>帧数 / 时长</dt><dd>${F} 帧 × 80 B = ${rawLen} B  <span class="hint">(${(F*0.02).toFixed(2)} s @ ${SR} Hz)</span></dd>
+    <dt>测得 peak</dt><dd>${dB(linToDb(m.peak))} dBFS</dd>
+    <dt>测得 rms</dt><dd>${dB(linToDb(m.rms))} dBFS  <span class="hint">去静音，active=${m.active}/${n}</span></dd>
+    <dt>crest</dt><dd>${dB(linToDb(m.peak) - linToDb(m.rms))} dB <span class="hint">peak − rms（动态度）；被 ceiling 卡住时 输出 rms = ceiling − crest</span></dd>
+    <dt>增益来源</dt><dd>${gainSrc} → ${requested != null && limited ? `请求 ${requested >= 0 ? '+' : ''}${requested.toFixed(2)} dB，` : ''}<b>${gainDb >= 0 ? '+' : ''}${gainDb.toFixed(2)} dB</b> (×${g.toFixed(4)})${limited ? ' <span style="color:var(--warn)">(ceiling-limited)</span>' : ''}</dd>
+    <dt>输出 peak</dt><dd>${dB(peakOut)} dBFS  上限 ${ceil} dBFS</dd>
+    <dt>输出 rms</dt><dd>${dB(rmsOut)} dBFS</dd>
+    <dt>削波样本</dt><dd>${clip > 0 ? `<span style="color:var(--bad)">${clip}</span>` : '0'}</dd>
+    <dt>头判定</dt><dd>${useHdr ? `加 ${hdrBytes.length} B 头 [${hdrBytes.map(b=>b.toString(16).padStart(2,'0')).join(' ')}]` : '不加头'}</dd>
+    <dt>输出文件</dt><dd>${outLen} B${useHdr
+      ? `  <span class="hint">= ${hdrBytes.length} B 头 + ${rawLen} B payload（payload %80 = ${rawLen % 80} ${rawLen % 80 === 0 ? '✓' : '✗'}）</span>`
+      : `  <span class="hint">%80 = ${outLen % 80}${outLen % 80 === 0 ? ' ✓ 合规' : ' ✗ 不合规'}</span>`}</dd>`;
+
+  // 判定箱
+  let v = '';
+  if (clip > 0 && noClip) v += `<div class="badbox">--no-clip：裁掉该文件，计入 failed（不写盘）</div>`;
+  else if (clip > 0) v += `<div class="warnbox">WARN: ${clip} samples clipped（写盘，继续批处理）</div>`;
+  else v += `<div class="okbox">无削波</div>`;
+  if (limited) {
+    const crest = linToDb(m.peak) - linToDb(m.rms);
+    if (mode === 'target') {
+      v += `<div class="warnbox">被 ceiling 卡住（ceiling-limited）：ceiling 是<b>绝对峰值上限</b>，不是相对量。<br>
+        输出 rms = ceiling − crest = ${ceil} − ${crest.toFixed(2)} = <b>${(ceil - crest).toFixed(2)} dBFS</b><br>
+        想真正落到 target ${gval} dBFS，需要 ceiling ≥ target + crest = <b>${(gval + crest).toFixed(2)} dBFS</b>${ceil < gval ? '（当前 ceiling 比 target 还低，RMS 不可能高于峰值 → 这组参数无解）' : ''}</div>`;
+    } else {
+      v += `<div class="warnbox">WARN: 显式 --gain 请求 <b>${requested >= 0 ? '+' : ''}${requested.toFixed(2)} dB</b> 被 --peak-ceiling ${ceil} dBFS 截断到 <b>${gainDb >= 0 ? '+' : ''}${gainDb.toFixed(2)} dB</b>（方案 A：ceiling 是硬上限，对所有增益模式生效）</div>`;
+    }
+  }
+  if (rawLen < 1800 && !hdrOn) v += `<div class="warnbox">WARN: raw ${rawLen} B &lt; 1800 且未加头 —— 漏传 --header 会导致 AR1 同步静默失败</div>`;
+  verdict.innerHTML = v;
+
+  // 头判定查表
+  const rows = [
+    { cond: '--header 未传', hit: !hdrOn, act: '不加头' },
+    { cond: `裸帧 ${rawLen} B < 阈值 ${thr} B`, hit: hdrOn && rawLen < thr, act: `前置 ${hdrBytes.length} 字节` },
+    { cond: `裸帧 ${rawLen} B ≥ 阈值 ${thr} B`, hit: hdrOn && rawLen >= thr, act: '不加头（超阈值）' },
+  ];
+  hdrTable.querySelector('tbody').innerHTML = rows.map(r =>
+    `<tr class="${r.hit ? 'winner' : 'off'}"><td>${r.hit ? '●' : '○'}</td><td>${r.cond}</td><td>${r.hit ? r.act : '-'}</td></tr>`).join('');
+
+  // 报表行
+  report.textContent = `${String(F).padStart(4)} fr  ${String(outLen).padStart(6)} B   peak ${dB(peakOut).padStart(6)} dBFS   rms ${dB(rmsOut).padStart(6)} dBFS   crest ${dB(linToDb(m.peak)-linToDb(m.rms)).padStart(5)} dB   gain ${(gainDb>=0?'+':'')+gainDb.toFixed(2)} dB${limited?' (ceiling-limited)':''}   clip ${clip}`;
+
+  // 解码端自动判定
+  const dec = detectHeader(outLen, null);
+  decOut.innerHTML = `<dl class="kv">
+    <dt>文件大小</dt><dd>${outLen} B</dd>
+    <dt>自动判定</dt><dd>${dec.n === 0 ? (outLen % 80 === 0 ? '无头（%80==0）' : '无法判定（不匹配任何头长度）') : `剥 ${dec.n} 字节 → payload ${outLen - dec.n} B`}</dd>
+    <dt>payload %80</dt><dd>${(outLen - dec.n) % 80} ${((outLen - dec.n) % 80 === 0) ? '✓ 可解码' : '✗ 报错'}</dd>
+  </dl>`;
+
+  // 变化日志
+  const st = { peakDb, rmsDb, F, hdrOn, thr, mode, gval, ceil, clip, outLen, gainDb: +gainDb.toFixed(2) };
+  if (log && JSON.stringify(st) !== JSON.stringify(lastState)) {
+    const el = document.createElement('div');
+    el.innerHTML = `<b>${new Date().toLocaleTimeString()}</b> peak ${peakDb} rms ${rmsDb} F=${F} hdr=${hdrOn?'on':'off'} → gain ${(gainDb>=0?'+':'')+gainDb.toFixed(2)} dB${limited?'(lim)':''} clip=${clip} out=${outLen}B`;
+    document.getElementById('log').prepend(el);
+  }
+  lastState = st;
+}
+
+/* bin2wav 自动判定：返回要剥掉的字节数（与 C 一致）
+   override: null = 自动（默认），0 = 关掉自动判定，>0 = 显式指定 */
+function detectHeader(size, override) {
+  if (override === 0) return { n: 0, why: 'auto off' };
+  if (override != null && override > 0) return { n: override, why: 'override' };
+  if (size % FRAME_BYTES === 0) return { n: 0, why: 'no header' };
+  for (let N = 1; N <= 4; N++) if ((size - N) % FRAME_BYTES === 0 && size > N) return { n: N, why: 'auto' };
+  return { n: 0, why: 'no match' };
+}
+
+function preset(k) {
+  if (k === 'small') { iPeak.value = -1.2; iRms.value = -21.8; iFrames.value = 18; iHdr.checked = true; iHdrHex.value = '0xae86'; iThr.value = 1800; iMode.value = 'none'; }
+  if (k === 'big') { iPeak.value = -1.2; iRms.value = -21.8; iFrames.value = 219; iHdr.checked = true; iHdrHex.value = '0xae86'; iThr.value = 1800; iMode.value = 'none'; }
+  if (k === 'click') { iPeak.value = -1.0; iRms.value = -35; iFrames.value = 6; iHdr.checked = false; iMode.value = 'target'; iGval.value = -20; iCeil.value = -1; }
+  if (k === 'hot') { iPeak.value = -0.2; iRms.value = -3; iFrames.value = 100; iHdr.checked = false; iMode.value = 'gaindb'; iGval.value = 6; }
+  labEval(true);
+}
+
+for (const id of ['iPeak','iRms','iFrames','iHdr','iHdrHex','iThr','iMode','iGval','iCeil','iNoclip']) {
+  const el = document.getElementById(id);
+  const f = () => labEval(true);
+  el.addEventListener('input', f);
+  el.addEventListener('change', f);
+}
+labEval(false);
+</script>
+</body>
+</html>
