@@ -1,4 +1,4 @@
-# wav2bin / bin2wav — Clover prompt sound tools
+# wav2bin / bin2wav / loudness — Clover prompt sound tools
 # static, self-contained (libopus + miniaudio), no runtime deps
 
 OPUS_SRC ?= third_party/opus-1.6.1
@@ -9,7 +9,8 @@ CC      ?= gcc
 CFLAGS  := -O2 -Wall -Wextra -std=c11 -D_DEFAULT_SOURCE
 LDFLAGS := -static -lm
 
-BIN = build/alith_opus_wav2bin build/alith_opus_bin2wav
+BIN = build/alith_opus_wav2bin build/alith_opus_bin2wav \
+      build/alith_opus_loudness
 
 all: $(BIN)
 
@@ -20,13 +21,21 @@ $(OPUS_LIB):
 		--disable-maintainer-mode CFLAGS="-O2" \
 		> /dev/null && $(MAKE) -j$$(nproc) > /dev/null
 
-build/alith_opus_wav2bin: src/wav2bin.c src/pcm_resampler.c src/wav_writer.c $(OPUS_LIB) | build
-	$(CC) $(CFLAGS) -Isrc -I$(OPUS_INC) -Ithird_party $< src/pcm_resampler.c \
-		src/wav_writer.c $(OPUS_LIB) -o $@ $(LDFLAGS)
+build/alith_opus_wav2bin: src/wav2bin.c src/pcm_resampler.c \
+		src/audio_decode.c src/cli_common.c $(OPUS_LIB) | build
+	$(CC) $(CFLAGS) -Isrc -I$(OPUS_INC) -Ithird_party src/wav2bin.c \
+		src/pcm_resampler.c src/audio_decode.c src/cli_common.c \
+		$(OPUS_LIB) -o $@ $(LDFLAGS)
 
 build/alith_opus_bin2wav: src/bin2wav.c src/wav_writer.c $(OPUS_LIB) | build
-	$(CC) $(CFLAGS) -Isrc -I$(OPUS_INC) $< src/wav_writer.c \
+	$(CC) $(CFLAGS) -Isrc -I$(OPUS_INC) src/bin2wav.c src/wav_writer.c \
 		$(OPUS_LIB) -o $@ $(LDFLAGS)
+
+build/alith_opus_loudness: src/loudness_main.c src/loudness.c \
+		src/audio_decode.c src/cli_common.c src/wav_writer.c | build
+	$(CC) $(CFLAGS) -Isrc -Ithird_party src/loudness_main.c \
+		src/loudness.c src/audio_decode.c src/cli_common.c \
+		src/wav_writer.c -o $@ $(LDFLAGS)
 
 build:
 	mkdir -p build

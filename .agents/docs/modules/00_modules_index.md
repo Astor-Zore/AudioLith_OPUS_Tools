@@ -7,4 +7,4 @@
 |---|------|------------|------|
 | 01 | [术语表](01_glossary.md) | Clover 提示音链路的术语与缩写：opus bin、AR1 传输头、帧契约、音色 | 2026-12-30 |
 | 02 | [环境与构建事实](02_env-build.md) | opus_convert 的编译、运行、烧录、调试命令与外部依赖路径 | 2026-12-30 |
-| 03 | [opus_convert 提示音工具](03_opus-convert.md) | 任意音频→MCU 提示音 bin 与 bin→WAV 交叉验证的双工具（C11 + miniaudio + libopus 静态） | 2026-12-30 |
+| 03 | [opus_convert 提示音工具](03_opus-convert.md) | 任意音频→响度均衡 WAV→MCU 提示音 bin 的三工具链（C11 + miniaudio + libopus 静态） | 2026-12-30 |

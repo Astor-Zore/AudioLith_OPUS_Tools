@@ -26,6 +26,16 @@ updated: 2026-12-30
 | crest | `peak − rms`（动态度，dB）。被 ceiling 卡住时 `输出 rms = ceiling − crest` |
 | ceiling-limited | 增益被 `--peak-ceiling` 截断的标记，报表里打 `(lim)` |
 
+## 响度计量
+
+| 术语 | 含义 |
+|---|---|
+| K 加权（K-weighting） | ITU-R BS.1770 的两级预滤波：+4 dB 高架（f0≈1681.97 Hz）+ RLB 高通（f0≈38.14 Hz），模拟人耳对低频不敏感 |
+| K 加权门限 RMS（krms） | K 加权信号的 RMS，门限 -50 dBFS（**在未加权信号上判静音**）。任何时长都有定义；用于 pmt |
+| Integrated LUFS | BS.1770-4 积分响度：400 ms 块 / 100 ms 跳、绝对门限 -70 LUFS、相对门限 -10 LU。需 ≥400 ms，否则无定义；用于 tts |
+| Momentary LUFS | 单个 400 ms 滑窗的响度（未门控）。未采用：归约成单一数字时聚合方式不唯一，且会把带重音节的片段压下去 |
+| crest（响度口径） | `peak − 指标值`；它决定目标能不能达成：要全部不被 ceiling 限需 `target ≤ ceiling − max_crest` |
+
 ## 设备侧
 
 | 术语 | 含义 |
@@ -39,7 +49,8 @@ updated: 2026-12-30
 
 | 术语 | 含义 |
 |---|---|
-| `alith_opus_wav2bin` | 任意音频 → 提示音 bin（递归目录、AE86 头、`--array`） |
+| `alith_opus_loudness` | 只调响度不转格式：`--gain` / `--target-krms` / `--target-lufs` + ceiling/no-clip/analyze，输出同采样率/声道 PCM16 WAV |
+| `alith_opus_wav2bin` | 任意音频 → 提示音 bin（纯转换，递归目录、AE86 头、`--array`）；**无增益参数** |
 | `alith_opus_bin2wav` | 提示音 bin → 16 kHz 单声道 WAV，交叉验证用 |
 | `opus_bin_cvt` | 旧 CLI（mode 2 解码 / mode 3 编码），旧 shell 工作流的核心，已退役，仅留作交叉验证 |
 | 旧 shell 工作流 | `all2wav.sh` / `wav2opus.sh` / `all2bin.sh` / `bin2wav.sh` / `sound2bin.sh` + ffmpeg + `header.bin`，已被 C 工具替代 |

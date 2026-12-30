@@ -6,7 +6,7 @@
 
 | 项 | 值 |
 |---|---|
-| 定位 | 提示音制作工具：任意音频 → MCU 可播 `.bin`，`.bin` → WAV 交叉验证 |
+| 定位 | 提示音工具链：任意音频 → 响度均衡 WAV → MCU 可播 `.bin`，`.bin` → WAV 交叉验证 |
 | 语言与框架 | C11；miniaudio（解码）+ libopus 1.6.1（vendored）静态链接 |
 | 代码根 | `src/`（唯一事实源） |
 | 构建入口 | `make`（Makefile）；`OPUS_SRC ?= third_party/opus-1.6.1`，缺 `.libs/libopus.a` 时自动 configure+make |
@@ -18,14 +18,18 @@
 
 | 路径 | 职责 |
 |---|---|
-| `src/wav2bin.c` | 任意格式解码 → 单声道 → 重采样 → 16k/20ms/CBR32k 编码 → `.bin`（AE86 头、`--array` `.h`、递归目录）；`--wav` 只调增益保格式输出 WAV |
+| `src/loudness_main.c` | 响度工具 CLI：`--gain` / `--target-krms` / `--target-lufs` + ceiling/no-clip/analyze，输出同采样率/声道 WAV |
+| `src/loudness.c` `.h` | BS.1770-4 K 加权、K 加权门限 RMS、Integrated LUFS 测量内核 |
+| `src/wav2bin.c` | 任意格式解码 → 单声道 → 重采样 → 16k/20ms/CBR32k 编码 → `.bin`（AE86 头、`--array` `.h`、递归目录）；**无增益参数** |
 | `src/bin2wav.c` | 80 字节帧解码回 16 kHz 单声道 WAV（传输头自动判定 / `--header-bytes` / `--loose`） |
+| `src/audio_decode.c` `.h` | miniaudio 解码为 float PCM（`MA_IMPLEMENTATION` 在此），可保留源声道/采样率 |
+| `src/cli_common.c` `.h` | `parse_db` / `parse_gain` / `mkdir_p` / `is_audio_ext` / `write_all` |
 | `src/pcm_resampler.c` `.h` | 96 抽头 Blackman 窗 sinc 重采样，抗混叠实测约 -78 dB |
 | `src/wav_writer.c` `.h` | 最小 PCM16 WAV 写出（`wav_writer_write` 单声道 / `wav_writer_write_ex` N 声道） |
 | `third_party/miniaudio.h` | 第三方单头解码库（wav/mp3/flac/ogg/aac…） |
 | `third_party/opus-1.6.1/` | vendored libopus 1.6.1 源码（构建产物已 gitignore） |
 | `test/` | 回归素材与基线，**不进 git**（本地保留）：`test/bins/` 53 个 `.bin` + `.h`，`test/legacy/` 历史 wav |
-| `build/` | 两个静态二进制 `alith_opus_wav2bin`、`alith_opus_bin2wav`（入库） |
+| `build/` | 三个静态二进制 `alith_opus_loudness`、`alith_opus_wav2bin`、`alith_opus_bin2wav`（入库） |
 | `.agents/` | 项目记忆：`docs/modules/` 模块手册、`plans/` 计划 |
 
 ## 3 文档索引
@@ -42,11 +46,11 @@
 
 1. 格式契约冻结，不得擅改：16000 Hz / 单声道 / 20 ms 帧（320 样本）/ CBR 32000 bps / 每帧恰好 80 字节 / `OPUS_APPLICATION_VOIP` / complexity 1 / VBR·FEC·DTX 关 / 尾帧补零。任一项要改必须同时对齐固件 `prompt_player_ops.c` 并更新文档。
 2. AR1 传输头规则：**默认不加**；`--header <hex>`（1..4 字节，如 `0xae86`）开启，`--header-threshold N`（默认 1800，严格小于）控阈值；头字节无语义，`--array` 生成的 `.h` 永不带头。小文件未加头会打 WARN。
-3. 幅值控制：`--gain`（倍率或 dB）/ `--target-rms`（互斥）/ `--peak-ceiling`（硬上限，默认 -1，对所有增益模式生效）；增益在重采样之后、量化之前的 float 域施加。
-4. 定位代码直接读 `src/*.c`（总共 ~1200 行）；本仓库未建 CodeGraph 索引。
+3. 工具分工：响度只在 `alith_opus_loudness` 里做（`--gain` / `--target-krms` / `--target-lufs` 三选一，`--peak-ceiling` 硬上限默认 -1 对所有模式生效，门限在未加权信号上判 -50 dBFS）；`wav2bin` 不接任何增益参数。测量在原生采样率/声道上做。
+4. 定位代码直接读 `src/*.c`（总共 ~1700 行）；本仓库未建 CodeGraph 索引。
 5. 不要改 `third_party/miniaudio.h`；不要删除本地 `test/`（回归基线，已 gitignore）。
-6. 验证方式：`make` 后跑 wav → bin → bin2wav 往返，并检查每个 bin 大小 % 80 == 0（默认不加头时）；回归锚点：`--header 0xae86 --header-threshold 1800 --gain 1` 输出应与 `test/bins/*.bin` 逐字节一致。
-7. 对外只交付 `build/` 两个静态二进制 + 手册；构建说明、验证数据、源码清单不写进客户手册。
+6. 验证方式：`make` 后跑 loudness → wav2bin → bin2wav 往返，并检查每个 bin 大小 % 80 == 0（默认不加头时）；回归锚点：`wav2bin --header 0xae86 --header-threshold 1800`（无 `--gain`）输出应与 `test/bins/*.bin` 逐字节一致。
+7. 对外只交付 `build/` 三个静态二进制 + 手册；构建说明、验证数据、源码清单不写进客户手册。
 8. **本仓库公开**：任何入库文件不得写客户素材、内部固件仓库路径、内部主机绝对路径。
 9. 收尾前按 §5 自查一次，只改受影响的条目，不重写全文。
 
