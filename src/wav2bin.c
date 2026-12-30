@@ -92,7 +92,7 @@ typedef struct {
 } amp_stats_t;
 
 typedef struct {
-	int	 converted, failed, limited, clipped_files;
+	int	 converted, failed, limited, clipped_files, n_rms;
 	double	 rms_min, rms_max;
 } run_stats_t;
 
@@ -508,6 +508,7 @@ static int convert_one(const char *in_path, const char *out_dir,
 			rs->rms_min = out_rms;
 		if (out_rms > rs->rms_max)
 			rs->rms_max = out_rms;
+		rs->n_rms++;
 		if (st.limited)
 			rs->limited++;
 		if (st.clipped)
@@ -787,7 +788,7 @@ int main(int argc, char **argv)
 	if (!ao.analyze)
 		mkdir_p(out_dir);
 	walk_dir(in_path, out_dir, &ho, &ao, &rs, &converted, &failed);
-	if (rs.rms_max > rs.rms_min)
+	if (rs.n_rms > 0)
 		printf("\ndone: %d ok, %d failed | rms %.2f .. %.2f dBFS"
 		       " (spread %.2f) | ceiling-limited %d | clipped %d\n",
 		       converted, failed, rs.rms_min, rs.rms_max,

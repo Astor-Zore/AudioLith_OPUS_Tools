@@ -107,3 +107,7 @@ ERROR: --header needs 1..4 hex bytes (e.g. --header 0xae86)
 | 削波检测 + `--no-clip` | ✅ | WARN + clip 计数；`--no-clip` 不写文件 |
 | `--analyze` 只测不写 | ✅ | 未产生任何文件，预测 gain 与正式一致 |
 | 参数互斥 / 孤立参数校验 | ✅ | 三条错误路径均非零退出 |
+
+## 复测补充（2026-12-30，跨音色分析时发现）
+
+- **缺陷**：`main()` 里汇总行条件写成 `if (rs.rms_max > rs.rms_min)`，当所有文件都精确落到目标（极差 0）时走入 else 分支，只打印 `done: N ok, M failed`，丢掉 `ceiling-limited` / `clipped` 计数。已改为用 `rs.n_rms > 0` 判断并重新验证：`--target-rms -20` 输出 `rms -20.00 .. -20.00 dBFS (spread 0.00) | ceiling-limited 0 | clipped 0`。回归锚点 53/53 仍逐字节一致。
